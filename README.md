@@ -1,11 +1,14 @@
-# NotificationPlatterGlass 0.1.44
+# NotificationPlatterGlass 0.1.47
 
-Notification-card glass for iOS 17.2.1, packaged for arm64 rootless and arm64e RootHide.
+Experimental **arm64e RootHide only** adapter for the installed Liquid Dock 1.1 CA/Metal renderer. Requires `com.hang.liquiddock (>= 1.1)` on iOS 16.x/17.x; NPG does not bundle the Dock backend binaries.
 
-- Banner support (0.1.44): target the observed `NCDimmableView` → `NCNotificationShortLookView` → `PLPlatterView` hierarchy, excluding notification-list and supplementary-hosting paths. Replace only the direct `MTMaterialView` whose layer identifies `MTMaterialLayer`; nested materials remain untouched. Runtime banner appearance still needs device verification.
-- Thermal workload optimization (0.1.43): retain the same full-resolution shade/glow formulas and 2.00× rim multiplier. Reuse mathematically identical flat-edge pixels and omit only a conservative inner region whose existing 8-bit shade and glow formulas evaluate to zero. No blur, opacity, shadow, gesture or notification selection behavior is intentionally reduced. Device thermal impact remains to be measured.
-- Rim glow (0.1.43): increase the shared light/dark multiplier from 1.80× to 2.00×; profiles and user brightness/thickness controls remain unchanged.
-- Vertical notification scrolling retains the one-pass Live Activity content scan introduced in 0.1.40.
+- NPG retains notification/banner matching, platter frame and corner radius, content ordering, rim/shadow layers and action gestures. It creates Liquid Dock's `LGLiveBackdropView` with the existing `Notification` filter type. The native `MTMaterialView` stays visible until the runtime reports the filter attached.
+- Intended optical profile: IOR 1.9, refraction scale 2.8, blur 0, specular 0.25, saturation 6 (Liquid Dock 1.1 fixed preset). Actual rendering on notification-sized CA surfaces is unverified on-device; attached-filter state is not a substitute for visual verification.
+- The renderer remains the already-installed Dock SpringBoard/backboardd binary pair. This NPG change adds only a notification host adapter; it does not reconstruct or replace the private CA/Metal callback source. If the backend class or filter is unavailable, the old NPG surface and native material remain as fallback.
+- Build output is arm64e RootHide only because the required Liquid Dock package is arm64e-only.
+- Earlier NPG work retained: 2.00× edge-rim and raster optimization (0.1.43), banner hierarchy matching (0.1.44).
+
+Third-party provenance and adapter scope: `THIRD_PARTY_NOTICES.md`.
 
 - Rim glow (0.1.42): raise the shared multiplier from 1.50× to 1.80× in light and dark appearance. Preserve both glow profiles, shade, blur, shadow, sliders and gesture behavior.
 - Swipe stretch optimization (0.1.41): reuse only mathematically identical straight-section edge pixels while retaining the original full-resolution formulas for corners and transition bands. Vertical notification scrolling keeps the one-pass Live Activity content scan from 0.1.40.

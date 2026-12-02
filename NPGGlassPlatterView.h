@@ -7,4 +7,6 @@
 @property(nonatomic) CGFloat blurOpacity;
 @property(nonatomic) CGFloat edgeBrightness;
 @property(nonatomic) CGFloat edgeThickness;
+@property(nonatomic, readonly, getter=isLiquidGlassReady) BOOL liquidGlassReady;
+@property(nonatomic, copy) void (^liquidGlassReadyHandler)(void);
 @end

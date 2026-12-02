@@ -1,9 +1,9 @@
 Package: com.ning.notificationplatterglass
 Name: 通知卡片玻璃
-Version: 0.1.44
-Architecture: iphoneos-arm
-Description: 原生设置可选模糊样式，并调节插件模糊强度与透明度。
+Version: 0.1.47
+Architecture: iphoneos-arm64e
+Description: Liquid Dock CA/Metal 液态通知卡片适配（实验版）。
 Maintainer: Ning
 Author: Ning
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader, firmware (>= 17.0)
+Depends: mobilesubstrate, preferenceloader, firmware (>= 16.0), firmware (<< 18.0), com.hang.liquiddock (>= 1.1)

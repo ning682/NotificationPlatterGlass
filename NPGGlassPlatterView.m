@@ -1,4 +1,5 @@
 #import "NPGGlassPlatterView.h"
+#import "NPGLiquidBackdropView.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -10,6 +11,7 @@
 @interface NPGGlassPlatterView ()
 @property(nonatomic,strong) UIView *platter;
 @property(nonatomic,strong) UIVisualEffectView *dynamicBlurView;
+@property(nonatomic,strong) NPGLiquidBackdropView *liquidBackdropView;
 @property(nonatomic,strong) UIView *overlapOcclusionView;
 @property(nonatomic,strong) UIImageView *fixedMaterialView;
 @property(nonatomic,strong) UIView *blurOpacityMaskView;
@@ -24,6 +26,7 @@
 @property(nonatomic) CGFloat shadowThickness;
 - (void)npg_setup;
 - (void)npg_updateBlurStyle;
+- (void)npg_updateSurfaceVisibility;
 - (void)npg_updateFixedMaterialAppearance;
 - (void)npg_updateEdgeAppearance;
 - (void)npg_updateEdges;
@@ -269,6 +272,21 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 
 @implementation NPGGlassPlatterView
 
+- (BOOL)isLiquidGlassReady { return self.liquidBackdropView.isFilterAttached; }
+
+- (void)setLiquidGlassReadyHandler:(void (^)(void))handler {
+    _liquidGlassReadyHandler = [handler copy];
+    __weak typeof(self) weakSelf = self;
+    self.liquidBackdropView.filterReadyHandler = ^{
+        NPGGlassPlatterView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf npg_updateSurfaceVisibility];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (strongSelf.liquidGlassReadyHandler) strongSelf.liquidGlassReadyHandler();
+        });
+    };
+}
+
 + (NSArray<NSNumber *> *)darkGlow { return @[@53,@38,@25,@10,@8,@7,@6,@5,@4,@4,@3,@3,@2,@2,@2,@1,@1]; }
 + (NSArray<NSNumber *> *)lightGlow { return @[@43,@30,@17,@6,@4,@3,@2,@2,@1,@1]; }
 
@@ -298,6 +316,9 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     _blurOpacityMaskView.backgroundColor = UIColor.whiteColor;
     _dynamicBlurView.maskView = _blurOpacityMaskView;
     [_platter addSubview:_dynamicBlurView];
+    _liquidBackdropView = [[NPGLiquidBackdropView alloc] initWithFrame:CGRectZero];
+    _liquidBackdropView.hidden = YES;
+    [_platter insertSubview:_liquidBackdropView belowSubview:_dynamicBlurView];
     _overlapOcclusionView = [UIView new];
     _overlapOcclusionView.userInteractionEnabled = NO;
     _overlapOcclusionView.backgroundColor = [UIColor colorWithWhite:0.72 alpha:0.78];
@@ -355,6 +376,8 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     CGRect materialBounds = _platter.bounds;
     if (!CGRectEqualToRect(_dynamicBlurView.frame, materialBounds)) _dynamicBlurView.frame = materialBounds;
     if (fabs(_dynamicBlurView.layer.cornerRadius - radius) > 0.001) _dynamicBlurView.layer.cornerRadius = radius;
+    if (!CGRectEqualToRect(_liquidBackdropView.frame, materialBounds)) _liquidBackdropView.frame = materialBounds;
+    _liquidBackdropView.layer.cornerRadius = radius;
     if (!CGRectEqualToRect(_overlapOcclusionView.frame, materialBounds)) _overlapOcclusionView.frame = materialBounds;
     if (fabs(_overlapOcclusionView.layer.cornerRadius - radius) > 0.001) _overlapOcclusionView.layer.cornerRadius = radius;
     if (![_overlapOcclusionView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _overlapOcclusionView.layer.cornerCurve = kCACornerCurveContinuous;
@@ -377,6 +400,14 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
         [self npg_updateEdgeAppearance];
         if (self.blurStyleIndex == 20) [self npg_updateFixedMaterialAppearance];
     }
+}
+
+- (void)npg_updateSurfaceVisibility {
+    BOOL liquidReady = self.isLiquidGlassReady;
+    _liquidBackdropView.hidden = !liquidReady;
+    _dynamicBlurView.hidden = liquidReady || self.blurStyleIndex == 20;
+    _fixedMaterialView.hidden = liquidReady || self.blurStyleIndex != 20;
+    _overlapOcclusionView.hidden = YES;
 }
 
 - (void)npg_applyBlurOpacity {
@@ -407,9 +438,7 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     self.edgeBrightness = NPGReadEdgeValue(kNPGEdgeBrightnessKey, 100.0);
     self.edgeThickness = NPGReadEdgeValue(kNPGEdgeThicknessKey, 50.0);
     BOOL fixed = nextStyle == 20;
-    _fixedMaterialView.hidden = !fixed;
-    _dynamicBlurView.hidden = fixed;
-    _overlapOcclusionView.hidden = fixed;
+    [self npg_updateSurfaceVisibility];
     if (fixed) {
         [self.blurAnimator stopAnimation:YES];
         self.blurAnimator = nil;
