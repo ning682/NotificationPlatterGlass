@@ -161,6 +161,7 @@ static UIImage *NPGFixedRegularImage(BOOL dark, CGFloat intensity) {
 static void NPGPreferencesDidChange(CFNotificationCenterRef center, void *observer, CFStringRef name,
                                     const void *object, CFDictionaryRef userInfo) {
     (void)center; (void)name; (void)object; (void)userInfo;
+    CFPreferencesAppSynchronize(kNPGPreferencesDomain);
     __weak NPGGlassPlatterView *view = (__bridge NPGGlassPlatterView *)observer;
     dispatch_async(dispatch_get_main_queue(), ^{ [view npg_updateBlurStyle]; });
 }

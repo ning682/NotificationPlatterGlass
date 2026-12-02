@@ -20,6 +20,7 @@ for value in ('UIVisualEffectView', 'UIBlurEffect', 'UIBlurEffectStyleSystemChro
               'EdgeThicknessPercent', 'gl * vertical * inside'):
     assert value in npg, value
 assert 'NPGReadBlurIntensity' in npg and 'NPGReadBlurOpacity' in npg
+assert 'CFPreferencesAppSynchronize(kNPGPreferencesDomain);' in npg
 assert 'kNPGBlurOpacityKey' in npg and 'BlurOpacityPercent' in npg
 assert '_dynamicBlurView.maskView = _blurOpacityMaskView' in npg
 assert 'CGFloat maskAlpha = self.blurOpacity;' in npg
