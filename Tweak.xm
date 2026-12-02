@@ -77,8 +77,22 @@ static BOOL NPGIsShortLookNotificationPlatter(UIView *platter) {
            NPGHasClassInAncestors(platter, @"NCNotificationShortLookView");
 }
 
+// Banner hierarchy observed on iOS 17.2.1:
+// SBNotificationPresentableViewController -> NCDimmableView /
+// NCNotificationShortLookViewController -> NCNotificationShortLookView -> PLPlatterView.
+// The owning-controller labels shown by hierarchy inspectors are not UIView
+// runtime classes, so match the actual view classes and exclude list/hosting paths.
+static BOOL NPGIsBannerPlatter(UIView *platter) {
+    return !NPGHasClassInAncestors(platter, @"NCNotificationListCell") &&
+           !NPGHasClassInAncestors(platter, @"NCNotificationListSupplementaryHostingView") &&
+           NPGHasClassInAncestors(platter, @"NCDimmableView") &&
+           NPGHasClassInAncestors(platter, @"NCNotificationShortLookView");
+}
+
 static BOOL NPGIsTargetPlatter(UIView *platter) {
-    return NPGIsShortLookNotificationPlatter(platter) || NPGIsLiveActivityPlatter(platter);
+    return NPGIsShortLookNotificationPlatter(platter) ||
+           NPGIsLiveActivityPlatter(platter) ||
+           NPGIsBannerPlatter(platter);
 }
 
 static BOOL NPGIsTargetMaterial(UIView *view) {
@@ -86,14 +100,16 @@ static BOOL NPGIsTargetMaterial(UIView *view) {
     UIView *platter = NPGAncestorWithClass(view, @"PLPlatterView");
     if (!platter) return NO;
     BOOL liveActivity = NPGIsLiveActivityPlatter(platter);
-    if (!liveActivity && !NPGIsShortLookNotificationPlatter(platter)) return NO;
+    BOOL banner = NPGIsBannerPlatter(platter);
+    BOOL shortLook = NPGIsShortLookNotificationPlatter(platter);
+    if (!liveActivity && !banner && !shortLook) return NO;
     NSString *description = nil;
     @try { description = [view.layer description]; }
     @catch (__unused NSException *exception) { return NO; }
     if (![description containsString:@"MTMaterialLayer"]) return NO;
-    // In the supplied Live Activity tree, the full-card material is a direct
-    // PLPlatterView child; inner activity materials must remain untouched.
-    if (liveActivity) return view.superview == platter;
+    // In the supplied Live Activity and banner trees, the full-card material
+    // is a direct PLPlatterView child; leave nested content materials alone.
+    if (liveActivity || banner) return view.superview == platter;
     return [description containsString:@"NCNotification"] &&
            [description containsString:@"platters"];
 }
