@@ -146,6 +146,7 @@ workflow = (root / '.github/workflows/build.yml').read_text()
 assert 'notification-platter-glass-0.1.44-' in workflow
 assert "options:\n          - both\n          - arm64e\n          - arm64" in workflow
 assert "inputs.architecture == 'arm64e'" in workflow and "'arm64e'" in workflow
+assert 'runs-on: macos-15-intel' in workflow
 
 assert 'preferenceloader' in control
 root_plist = plistlib.loads((root / 'Prefs/Root.plist').read_bytes())
