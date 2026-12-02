@@ -1,6 +1,9 @@
-# NotificationPlatterGlass 0.1.42
+# NotificationPlatterGlass 0.1.43
 
 Notification-card glass for iOS 17.2.1, packaged for arm64 rootless and arm64e RootHide.
+
+- Thermal workload optimization (0.1.43): retain the same full-resolution shade/glow formulas and 1.80× rim multiplier. Reuse mathematically identical flat-edge pixels and omit only a conservative inner region whose existing 8-bit shade and glow formulas evaluate to zero. No blur, opacity, shadow, gesture or notification selection behavior is intentionally reduced. Device thermal impact remains to be measured.
+- Vertical notification scrolling retains the one-pass Live Activity content scan introduced in 0.1.40.
 
 - Rim glow (0.1.42): raise the shared multiplier from 1.50× to 1.80× in light and dark appearance. Preserve both glow profiles, shade, blur, shadow, sliders and gesture behavior.
 - Swipe stretch optimization (0.1.41): reuse only mathematically identical straight-section edge pixels while retaining the original full-resolution formulas for corners and transition bands. Vertical notification scrolling keeps the one-pass Live Activity content scan from 0.1.40.
