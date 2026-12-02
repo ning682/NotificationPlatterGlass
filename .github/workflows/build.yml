@@ -1,6 +1,16 @@
 name: Build NotificationPlatterGlass dual architecture
 on:
   workflow_dispatch:
+    inputs:
+      architecture:
+        description: Architecture to build
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - arm64e
+          - arm64
 permissions:
   contents: read
 jobs:
@@ -9,14 +19,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            scheme: rootless
-            package_dir: rootless
-          - arch: arm64e
-            scheme: roothide
-            package_dir: roothide
+      matrix: ${{ fromJSON(inputs.architecture == 'both' && '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless"},{"arch":"arm64e","scheme":"roothide","package_dir":"roothide"}]}' || inputs.architecture == 'arm64e' && '{"include":[{"arch":"arm64e","scheme":"roothide","package_dir":"roothide"}]}' || '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless"}]}') }}
     steps:
       - uses: actions/checkout@v4
       - name: Run scoped source checks

@@ -142,7 +142,10 @@ assert '[[NPGGlassPlatterView alloc]' in actions and 'belowSubview:material' in 
 assert 'glass.userInteractionEnabled = NO' in actions and 'glass.accessibilityElementsHidden = YES' in actions
 assert 'layer.mask == state.transparentMask' in actions and 'layer.mask = state.originalMask' in actions
 assert 'if (*original) return;' in actions and 'method_getNumberOfArguments(method) != 2' in actions
-assert 'notification-platter-glass-0.1.44-' in (root / '.github/workflows/build.yml').read_text()
+workflow = (root / '.github/workflows/build.yml').read_text()
+assert 'notification-platter-glass-0.1.44-' in workflow
+assert "options:\n          - both\n          - arm64e\n          - arm64" in workflow
+assert "inputs.architecture == 'arm64e'" in workflow and "'arm64e'" in workflow
 
 assert 'preferenceloader' in control
 root_plist = plistlib.loads((root / 'Prefs/Root.plist').read_bytes())
