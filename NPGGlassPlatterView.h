@@ -7,4 +7,5 @@
 @property(nonatomic) CGFloat blurOpacity;
 @property(nonatomic) CGFloat edgeBrightness;
 @property(nonatomic) CGFloat edgeThickness;
+@property(nonatomic) NSUInteger notificationStackDepth;
 @end

@@ -15,6 +15,8 @@
 @property(nonatomic,strong) UIView *blurOpacityMaskView;
 @property(nonatomic,strong) UIViewPropertyAnimator *blurAnimator;
 @property(nonatomic,strong) CALayer *shadowLayer;
+@property(nonatomic,strong) CALayer *stackShadeLayer;
+@property(nonatomic) BOOL rearGlowUsesAlphaCompositing;
 @property(nonatomic,strong) CALayer *edgeShadeLayer;
 @property(nonatomic,strong) CALayer *edgeGlowLayer;
 @property(nonatomic,strong) NSArray<NSNumber *> *edgeKey;
@@ -25,6 +27,7 @@
 - (void)npg_setup;
 - (void)npg_updateBlurStyle;
 - (void)npg_updateFixedMaterialAppearance;
+- (void)npg_updateStackAppearance;
 - (void)npg_updateEdgeAppearance;
 - (void)npg_updateEdges;
 - (void)npg_updateShadow;
@@ -332,6 +335,42 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     [self npg_updateEdgeAppearance];
 }
 
+- (void)setNotificationStackDepth:(NSUInteger)depth {
+    depth = MIN(depth, (NSUInteger)2);
+    if (_notificationStackDepth == depth) return;
+    _notificationStackDepth = depth;
+    [self npg_updateStackAppearance];
+}
+
+- (void)npg_updateStackAppearance {
+    if (!_edgeGlowLayer) return;
+    BOOL darkRearCard = self.notificationStackDepth > 0 &&
+        self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    BOOL firstRearCard = self.notificationStackDepth == 1;
+    float shadeOpacity = darkRearCard
+        ? (float)((firstRearCard ? 0.24 : 0.32) * self.blurOpacity) : 0.0f;
+    float glowOpacity = darkRearCard ? (firstRearCard ? 0.56f : 0.40f) : 1.0f;
+    BOOL blendChanged = _rearGlowUsesAlphaCompositing != darkRearCard;
+    if (!blendChanged && fabsf(_stackShadeLayer.opacity - shadeOpacity) < 0.001f &&
+        fabsf(_edgeGlowLayer.opacity - glowOpacity) < 0.001f) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (shadeOpacity > 0.0f && !_stackShadeLayer) {
+        _stackShadeLayer = [CALayer layer];
+        _stackShadeLayer.backgroundColor = UIColor.blackColor.CGColor;
+        _stackShadeLayer.frame = _platter.bounds;
+        [_platter.layer addSublayer:_stackShadeLayer];
+    }
+    _stackShadeLayer.opacity = shadeOpacity;
+    if (blendChanged) {
+        [_edgeGlowLayer setCompositingFilter:darkRearCard ? nil : @"plusL"];
+        _rearGlowUsesAlphaCompositing = darkRearCard;
+    }
+    _edgeGlowLayer.opacity = glowOpacity;
+    [CATransaction commit];
+}
+
 - (void)setGlassCornerRadius:(CGFloat)glassCornerRadius {
     if (fabs(_glassCornerRadius - glassCornerRadius) < 0.001) return;
     _glassCornerRadius = glassCornerRadius;
@@ -352,6 +391,8 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     if (fabs(_platter.layer.cornerRadius - radius) > 0.001) _platter.layer.cornerRadius = radius;
     if (![_platter.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _platter.layer.cornerCurve = kCACornerCurveContinuous;
     CGRect materialBounds = _platter.bounds;
+    if (_stackShadeLayer && !CGRectEqualToRect(_stackShadeLayer.frame, materialBounds))
+        _stackShadeLayer.frame = materialBounds;
     if (!CGRectEqualToRect(_dynamicBlurView.frame, materialBounds)) _dynamicBlurView.frame = materialBounds;
     if (fabs(_dynamicBlurView.layer.cornerRadius - radius) > 0.001) _dynamicBlurView.layer.cornerRadius = radius;
     if (!CGRectEqualToRect(_overlapOcclusionView.frame, materialBounds)) _overlapOcclusionView.frame = materialBounds;
@@ -388,6 +429,7 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     CGFloat veilAlpha = 0.65;
     if (fabs(_overlapOcclusionView.alpha - veilAlpha) > 0.001) _overlapOcclusionView.alpha = veilAlpha;
     if (fabs(_fixedMaterialView.alpha - self.blurOpacity) > 0.001) _fixedMaterialView.alpha = self.blurOpacity;
+    if (_notificationStackDepth) [self npg_updateStackAppearance];
 }
 
 - (void)setBlurOpacity:(CGFloat)blurOpacity {

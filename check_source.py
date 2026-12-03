@@ -147,6 +147,25 @@ assert 'notification-platter-glass-0.1.44-' in workflow
 assert "options:\n          - both\n          - arm64e\n          - arm64" in workflow
 assert "inputs.architecture == 'arm64e'" in workflow and "'arm64e'" in workflow
 assert 'runs-on: macos-15-intel' in workflow
+assert '\n  workflow_dispatch:' in workflow and '\n  push:' not in workflow
+
+# Rear-card handling is isolated from the original single-card and button paths.
+assert 'notificationStackDepth' not in actions
+assert 'NPGStackCoversRear(visibleRects[front], visibleRects[rear])' in src
+assert 'NPGStackCellDrawsAbove(frontCell, visibleCells[rear], list)' in src
+assert 'objc_getAssociatedObject(material, NPGOverlayKey) != overlay' in src
+assert 'NPGStackListForCell(cell) != list' in src
+assert 'NPGIsShortLookNotificationPlatter(platter) &&' in src
+assert '!NPGIsPotentialLiveActivityPlatter(platter)' in src
+assert 'NPGUntrackStackOverlay(overlay);' in src
+assert 'overlay.notificationStackDepth = 0;' in src
+assert 'kMaxVisibleStackCards = 32' in src
+assert 'if (!stackListLayoutInstalled)' in src
+assert 'BOOL darkRearCard = self.notificationStackDepth > 0 &&' in npg
+assert 'float glowOpacity = darkRearCard ? (firstRearCard ? 0.56f : 0.40f) : 1.0f;' in npg
+assert '[_edgeGlowLayer setCompositingFilter:darkRearCard ? nil : @"plusL"];' in npg
+assert 'if (_notificationStackDepth) [self npg_updateStackAppearance];' in npg
+assert not any(old_backend in makefile for old_backend in ('Metal', 'NPGBackboardd', 'NPGLiquidBackdropView'))
 
 assert 'preferenceloader' in control
 root_plist = plistlib.loads((root / 'Prefs/Root.plist').read_bytes())

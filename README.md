@@ -2,6 +2,7 @@
 
 Notification-card glass for iOS 17.2.1, packaged for arm64 rootless and arm64e RootHide.
 
+- Dark stack fix (based on the original 0.1.44 release): only shade notification-list cards whose close overlap and layer order indicate that they sit behind another card. Use normal alpha compositing instead of `plusL` on these rear rims and reduce their strength with depth. Light mode, the front card, single cards, operation buttons, and the original blur presets are unchanged. On-device checks are still required for collapsed stacks, expansion, appearance changes, and scrolling.
 - Banner support (0.1.44): target the observed `NCDimmableView` → `NCNotificationShortLookView` → `PLPlatterView` hierarchy, excluding notification-list and supplementary-hosting paths. Replace only the direct `MTMaterialView` whose layer identifies `MTMaterialLayer`; nested materials remain untouched. Runtime banner appearance still needs device verification.
 - Thermal workload optimization (0.1.43): retain the same full-resolution shade/glow formulas and 2.00× rim multiplier. Reuse mathematically identical flat-edge pixels and omit only a conservative inner region whose existing 8-bit shade and glow formulas evaluate to zero. No blur, opacity, shadow, gesture or notification selection behavior is intentionally reduced. Device thermal impact remains to be measured.
 - Rim glow (0.1.43): increase the shared light/dark multiplier from 1.80× to 2.00×; profiles and user brightness/thickness controls remain unchanged.

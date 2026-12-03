@@ -2,8 +2,25 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
+#import <math.h>
 #import "NPGGlassPlatterView.h"
 #import "NPGActionGlass.h"
+#import "NPGStackGeometry.h"
+
+@interface NPGStackRegistration : NSObject
+@property(nonatomic, weak) UIView *list;
+@property(nonatomic, weak) UIView *cell;
+@property(nonatomic, weak) UIView *material;
+@end
+@implementation NPGStackRegistration
+@end
+
+@interface NPGStackListState : NSObject
+@property(nonatomic, strong) NSHashTable<NPGGlassPlatterView *> *cards;
+@property(nonatomic) BOOL refreshPending;
+@end
+@implementation NPGStackListState
+@end
 
 // Notification-list glass targets are limited to two observed iOS 17.2.1 paths:
 // (1) NCNotificationListCell -> NCNotificationShortLookView -> PLPlatterView;
@@ -24,6 +41,10 @@ static IMP NPGOrigPlatterLayout;
 static IMP NPGOrigPlatterDidMove;
 static IMP NPGOrigMaterialLayout;
 static IMP NPGOrigHostingLayout;
+static IMP NPGOrigStackListLayout;
+static Class NPGStackListClass;
+static const void *NPGStackListStateKey = &NPGStackListStateKey;
+static const void *NPGStackRegistrationKey = &NPGStackRegistrationKey;
 
 static BOOL NPGHasClassInAncestors(UIView *view, NSString *name) {
     for (UIView *node = view.superview; node != nil; node = node.superview) {
@@ -114,9 +135,163 @@ static BOOL NPGIsTargetMaterial(UIView *view) {
            [description containsString:@"platters"];
 }
 
+static UIView *NPGStackListForCell(UIView *cell) {
+    if (!NPGStackListClass) return nil;
+    for (UIView *view = cell.superview; view; view = view.superview) {
+        if ([view isKindOfClass:NPGStackListClass]) return view;
+    }
+    return nil;
+}
+
+static BOOL NPGStackViewVisible(UIView *view, UIView *list) {
+    if (!list.window || view.window != list.window) return NO;
+    for (UIView *node = view; node; node = node.superview) {
+        if (node.hidden || node.layer.hidden || node.alpha <= 0.01 || node.layer.opacity <= 0.01) return NO;
+        if (node == list) return YES;
+    }
+    return NO;
+}
+
+static BOOL NPGStackCellDrawsAbove(UIView *front, UIView *rear, UIView *list) {
+    // Compare the sibling branches at their common ancestor, not the y coordinate
+    // or the logical item index. Explicit layer z-order takes precedence.
+    CALayer *scope = list.layer;
+    for (CALayer *a = front.layer; a && a != scope; a = a.superlayer) {
+        CALayer *parent = a.superlayer;
+        if (!parent) break;
+        for (CALayer *b = rear.layer; b && b != scope; b = b.superlayer) {
+            if (b.superlayer != parent) continue;
+            if (a == b || !isfinite(a.zPosition) || !isfinite(b.zPosition)) return NO;
+            if (a.zPosition != b.zPosition) return a.zPosition > b.zPosition;
+            NSArray<CALayer *> *siblings = parent.sublayers;
+            NSUInteger ai = [siblings indexOfObjectIdenticalTo:a];
+            NSUInteger bi = [siblings indexOfObjectIdenticalTo:b];
+            return ai != NSNotFound && bi != NSNotFound && ai > bi;
+        }
+    }
+    return NO;
+}
+
+static void NPGRefreshStackList(UIView *list, NPGStackListState *state) {
+    state.refreshPending = NO;
+    if (!state.cards.count) return;
+    NSArray<NPGGlassPlatterView *> *cards = state.cards.allObjects;
+    UIWindow *window = list.window;
+    CGRect visibleBounds = window ? CGRectIntersection(list.bounds, [window convertRect:window.bounds toView:list]) : CGRectNull;
+    enum { kMaxVisibleStackCards = 32 };
+    NPGGlassPlatterView *__strong visibleOverlays[kMaxVisibleStackCards] = {nil};
+    UIView *__strong visibleCells[kMaxVisibleStackCards] = {nil};
+    NPGStackRect visibleRects[kMaxVisibleStackCards];
+    NSUInteger count = 0;
+
+    for (NPGGlassPlatterView *overlay in cards) {
+        NPGStackRegistration *entry = objc_getAssociatedObject(overlay, NPGStackRegistrationKey);
+        if (entry.list != list) { [state.cards removeObject:overlay]; continue; }
+        UIView *cell = entry.cell;
+        UIView *material = entry.material;
+        if (!cell || !material || !overlay.superview || overlay.superview != material.superview ||
+            objc_getAssociatedObject(material, NPGOverlayKey) != overlay ||
+            ![overlay isDescendantOfView:cell] || NPGStackListForCell(cell) != list) {
+            [state.cards removeObject:overlay];
+            objc_setAssociatedObject(overlay, NPGStackRegistrationKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            overlay.notificationStackDepth = 0;
+            continue;
+        }
+        if (!material.hidden || CGRectIsEmpty(visibleBounds) || !NPGStackViewVisible(overlay, list)) {
+            overlay.notificationStackDepth = 0;
+            continue;
+        }
+        CGRect frame = [overlay convertRect:overlay.bounds toView:list];
+        NPGStackRect rect = {frame.origin.x, frame.origin.y, frame.size.width, frame.size.height};
+        if (!NPGValidStackRect(rect) || !CGRectIntersectsRect(frame, visibleBounds)) {
+            overlay.notificationStackDepth = 0;
+            continue;
+        }
+        if (count == kMaxVisibleStackCards) {
+            // An unusually busy list is left in the stable appearance. Never
+            // run an unbounded pairwise scan or infer depth from partial data.
+            for (NPGGlassPlatterView *view in cards) {
+                NPGStackRegistration *owner = objc_getAssociatedObject(view, NPGStackRegistrationKey);
+                if (owner.list == list) view.notificationStackDepth = 0;
+            }
+            return;
+        }
+        visibleOverlays[count] = overlay;
+        visibleCells[count] = cell;
+        visibleRects[count] = rect;
+        ++count;
+    }
+
+    for (NSUInteger rear = 0; rear < count; ++rear) {
+        NSUInteger depth = 0;
+        UIView *firstCoveringCell = nil;
+        for (NSUInteger front = 0; front < count; ++front) {
+            UIView *frontCell = visibleCells[front];
+            if (frontCell == visibleCells[rear] || frontCell == firstCoveringCell) continue;
+            if (!NPGStackCoversRear(visibleRects[front], visibleRects[rear]) ||
+                !NPGStackCellDrawsAbove(frontCell, visibleCells[rear], list)) continue;
+            firstCoveringCell = frontCell;
+            if (++depth == 2) break;
+        }
+        visibleOverlays[rear].notificationStackDepth = depth;
+    }
+}
+
+static void NPGScheduleStackRefresh(UIView *list) {
+    if (!list) return;
+    NPGStackListState *state = objc_getAssociatedObject(list, NPGStackListStateKey);
+    if (!state || state.refreshPending || !state.cards.count) return;
+    state.refreshPending = YES;
+    __weak UIView *weakList = list;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *strongList = weakList;
+        if (strongList) NPGRefreshStackList(strongList, state);
+    });
+}
+
+static void NPGUntrackStackOverlay(NPGGlassPlatterView *overlay) {
+    NPGStackRegistration *entry = objc_getAssociatedObject(overlay, NPGStackRegistrationKey);
+    if (!entry) return;
+    UIView *list = entry.list;
+    NPGStackListState *state = list ? objc_getAssociatedObject(list, NPGStackListStateKey) : nil;
+    [state.cards removeObject:overlay];
+    objc_setAssociatedObject(overlay, NPGStackRegistrationKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    overlay.notificationStackDepth = 0;
+    NPGScheduleStackRefresh(list);
+}
+
+static void NPGTrackStackOverlay(UIView *material, UIView *platter, NPGGlassPlatterView *overlay) {
+    UIView *cell = nil;
+    if (NPGStackListClass && NPGIsShortLookNotificationPlatter(platter) &&
+        !NPGIsPotentialLiveActivityPlatter(platter))
+        cell = NPGAncestorWithClass(platter, @"NCNotificationListCell");
+    UIView *list = NPGStackListForCell(cell);
+    NPGStackRegistration *entry = objc_getAssociatedObject(overlay, NPGStackRegistrationKey);
+    if (list && entry.list == list && entry.cell == cell && entry.material == material) {
+        NPGScheduleStackRefresh(list);
+        return;
+    }
+    NPGUntrackStackOverlay(overlay);
+    if (!list || !overlay.window || overlay.window != list.window) return;
+    NPGStackListState *state = objc_getAssociatedObject(list, NPGStackListStateKey);
+    if (!state) {
+        state = [NPGStackListState new];
+        state.cards = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(list, NPGStackListStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    entry = [NPGStackRegistration new];
+    entry.list = list;
+    entry.cell = cell;
+    entry.material = material;
+    objc_setAssociatedObject(overlay, NPGStackRegistrationKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [state.cards addObject:overlay];
+    NPGScheduleStackRefresh(list);
+}
+
 static void NPGRestoreMaterial(UIView *material) {
-    UIView *overlay = objc_getAssociatedObject(material, NPGOverlayKey);
+    NPGGlassPlatterView *overlay = objc_getAssociatedObject(material, NPGOverlayKey);
     if (overlay == nil) return;
+    NPGUntrackStackOverlay(overlay);
     [overlay removeFromSuperview];
     objc_setAssociatedObject(material, NPGOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(material, NPGMaterialValidatedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -145,6 +320,7 @@ static void NPGUpdateMaterial(UIView *material) {
                 if (radius <= 0) radius = MIN(frame.size.width, frame.size.height) * 0.24;
                 if (!CGRectEqualToRect(overlay.frame, frame)) overlay.frame = frame;
                 if (fabs(overlay.glassCornerRadius - radius) > 0.01) overlay.glassCornerRadius = radius;
+                NPGTrackStackOverlay(material, host, overlay);
                 return;
             }
         }
@@ -154,6 +330,7 @@ static void NPGUpdateMaterial(UIView *material) {
         return;
     }
     if (overlay && overlay.superview != parent) {
+        NPGUntrackStackOverlay(overlay);
         [overlay removeFromSuperview];
         objc_setAssociatedObject(material, NPGOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         overlay = nil;
@@ -172,7 +349,10 @@ static void NPGUpdateMaterial(UIView *material) {
     NSUInteger currentOverlayIndex = overlay ? [parent.subviews indexOfObjectIdenticalTo:overlay] : NSNotFound;
     if (overlay != nil && overlay.superview == parent && material.hidden &&
         currentOverlayIndex == overlayIndex && CGRectEqualToRect(overlay.frame, overlayFrame) &&
-        fabs(overlay.glassCornerRadius - radius) < 0.01) return;
+        fabs(overlay.glassCornerRadius - radius) < 0.01) {
+        NPGTrackStackOverlay(material, platterHost, overlay);
+        return;
+    }
     objc_setAssociatedObject(material, NPGInstallingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (platterHost == nil) {
         platterHost = NPGAncestorWithClass(material, @"PLPlatterView");
@@ -195,6 +375,7 @@ static void NPGUpdateMaterial(UIView *material) {
     if (!CGRectEqualToRect(overlay.frame, overlayFrame)) overlay.frame = overlayFrame;
     if (fabs(overlay.glassCornerRadius - radius) > 0.01) overlay.glassCornerRadius = radius;
     if (!material.hidden) material.hidden = YES;
+    NPGTrackStackOverlay(material, platterHost, overlay);
     objc_setAssociatedObject(material, NPGInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -313,6 +494,11 @@ static void NPGMaterialLayout(id self, SEL cmd) {
         NPGUpdateMaterial(material);
 }
 
+static void NPGStackListLayout(id self, SEL cmd) {
+    if (NPGOrigStackListLayout) ((void (*)(id, SEL))NPGOrigStackListLayout)(self, cmd);
+    if (NSThread.isMainThread) NPGScheduleStackRefresh((UIView *)self);
+}
+
 static BOOL NPGInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original) {
     Method method = class_getInstanceMethod(cls, selector);
     if (method == NULL) return NO;
@@ -339,6 +525,15 @@ __attribute__((constructor)) static void NPGInit(void) {
         static BOOL platterDidMoveInstalled = NO;
         static BOOL hostingLayoutInstalled = NO;
         static BOOL materialLayoutInstalled = NO;
+        static BOOL stackListLayoutInstalled = NO;
+        if (!stackListLayoutInstalled) {
+            Class listClass = objc_getClass("NCNotificationListView");
+            if (listClass && NPGInstallMethod(listClass, @selector(layoutSubviews),
+                    (IMP)NPGStackListLayout, &NPGOrigStackListLayout)) {
+                NPGStackListClass = listClass;
+                stackListLayoutInstalled = YES;
+            }
+        }
         Class platterClass = objc_getClass("PLPlatterView");
         if (platterClass != Nil) {
             if (!platterLayoutInstalled)
