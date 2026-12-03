@@ -271,8 +271,22 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 }
 
 @implementation NPGGlassPlatterView
+@synthesize standaloneLiquidGlass = _standaloneLiquidGlass;
 
-- (BOOL)isLiquidGlassReady { return self.liquidBackdropView.isFilterAttached; }
+- (BOOL)isLiquidGlassReady {
+    return self.standaloneLiquidGlass
+        ? (self.liquidBackdropView.isFilterAttached && self.liquidBackdropView.isFilterRendered)
+        : self.liquidBackdropView.isFilterAttached;
+}
+
+- (BOOL)isLiquidGlassRendered { return self.liquidBackdropView.isFilterRendered; }
+
+- (void)setStandaloneLiquidGlass:(BOOL)value {
+    if (_standaloneLiquidGlass == value) return;
+    _standaloneLiquidGlass = value;
+    self.liquidBackdropView.filterEnabled = value;
+    [self npg_updateSurfaceVisibility];
+}
 
 - (void)setLiquidGlassReadyHandler:(void (^)(void))handler {
     _liquidGlassReadyHandler = [handler copy];
@@ -377,7 +391,10 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     if (!CGRectEqualToRect(_dynamicBlurView.frame, materialBounds)) _dynamicBlurView.frame = materialBounds;
     if (fabs(_dynamicBlurView.layer.cornerRadius - radius) > 0.001) _dynamicBlurView.layer.cornerRadius = radius;
     if (!CGRectEqualToRect(_liquidBackdropView.frame, materialBounds)) _liquidBackdropView.frame = materialBounds;
-    _liquidBackdropView.layer.cornerRadius = radius;
+    BOOL radiusChanged = fabs(_liquidBackdropView.layer.cornerRadius - radius) > 0.001;
+    if (radiusChanged) _liquidBackdropView.layer.cornerRadius = radius;
+    if (self.standaloneLiquidGlass && (radiusChanged || !_liquidBackdropView.isFilterAttached))
+        [_liquidBackdropView applyLiquidFilter];
     if (!CGRectEqualToRect(_overlapOcclusionView.frame, materialBounds)) _overlapOcclusionView.frame = materialBounds;
     if (fabs(_overlapOcclusionView.layer.cornerRadius - radius) > 0.001) _overlapOcclusionView.layer.cornerRadius = radius;
     if (![_overlapOcclusionView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _overlapOcclusionView.layer.cornerCurve = kCACornerCurveContinuous;
@@ -403,6 +420,15 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 }
 
 - (void)npg_updateSurfaceVisibility {
+    if (self.standaloneLiquidGlass) {
+        BOOL liquidReady = self.isLiquidGlassReady;
+        BOOL liquidProbing = self.liquidBackdropView.isFilterAttached && !liquidReady;
+        _liquidBackdropView.hidden = !(liquidReady || liquidProbing);
+        _dynamicBlurView.hidden = YES;
+        _fixedMaterialView.hidden = YES;
+        _overlapOcclusionView.hidden = YES;
+        return;
+    }
     BOOL liquidReady = self.isLiquidGlassReady;
     _liquidBackdropView.hidden = !liquidReady;
     _dynamicBlurView.hidden = liquidReady || self.blurStyleIndex == 20;

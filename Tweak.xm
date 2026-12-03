@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
 #import "NPGGlassPlatterView.h"
+#import "NPGLiquidBackdropView.h"
 #import "NPGActionGlass.h"
 
 // Notification-list glass targets are limited to two observed iOS 17.2.1 paths:
@@ -123,6 +124,31 @@ static void NPGRestoreMaterial(UIView *material) {
     material.hidden = NO;
 }
 
+static void NPGApplyOverlayPresentation(UIView *material, NPGGlassPlatterView *overlay) {
+    if (!material || !overlay) return;
+    if (overlay.isLiquidGlassReady) {
+        overlay.alpha = 1.0;
+        overlay.hidden = NO;
+        if (!material.hidden) material.hidden = YES;
+        objc_setAssociatedObject(material, NPGMaterialValidatedKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (overlay.standaloneLiquidGlass) {
+        // Keep the native material visible while allowing CA to composite the
+        // backdrop layer at near-zero alpha so NPGBackboardd can complete and
+        // signal its first Metal render pass without a hidden-layer deadlock.
+        overlay.alpha = 0.01;
+        overlay.hidden = NO;
+        if (material.hidden) material.hidden = NO;
+        objc_setAssociatedObject(material, NPGMaterialValidatedKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        overlay.hidden = YES;
+        if (material.hidden) material.hidden = NO;
+        objc_setAssociatedObject(material, NPGMaterialValidatedKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 static void NPGUpdateMaterial(UIView *material) {
     if (!NSThread.isMainThread) return;
     if (CGRectIsEmpty(material.bounds)) { NPGRestoreMaterial(material); return; }
@@ -170,7 +196,7 @@ static void NPGUpdateMaterial(UIView *material) {
     if (materialIndex == NSNotFound) materialIndex = 0;
     NSUInteger overlayIndex = MIN(materialIndex + 1, parent.subviews.count);
     NSUInteger currentOverlayIndex = overlay ? [parent.subviews indexOfObjectIdenticalTo:overlay] : NSNotFound;
-    if (overlay != nil && overlay.superview == parent && material.hidden &&
+    if (overlay != nil && overlay.superview == parent && material.hidden && overlay.isLiquidGlassReady &&
         currentOverlayIndex == overlayIndex && CGRectEqualToRect(overlay.frame, overlayFrame) &&
         fabs(overlay.glassCornerRadius - radius) < 0.01) return;
     objc_setAssociatedObject(material, NPGInstallingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -187,12 +213,10 @@ static void NPGUpdateMaterial(UIView *material) {
             UIView *strongMaterial = weakMaterial;
             NPGGlassPlatterView *strongOverlay = weakOverlay;
             if (!strongMaterial || !strongOverlay || !strongMaterial.window ||
-                !NPGIsTargetMaterial(strongMaterial) || !strongOverlay.isLiquidGlassReady) return;
-            strongMaterial.hidden = YES;
-            strongOverlay.hidden = NO;
-            objc_setAssociatedObject(strongMaterial, NPGMaterialValidatedKey, @YES,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                !NPGIsTargetMaterial(strongMaterial)) return;
+            NPGApplyOverlayPresentation(strongMaterial, strongOverlay);
         };
+        overlay.standaloneLiquidGlass = YES;
         objc_setAssociatedObject(material, NPGOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if (overlay.superview != nil && overlay.superview != parent) {
         [overlay removeFromSuperview];
@@ -207,17 +231,7 @@ static void NPGUpdateMaterial(UIView *material) {
     objc_setAssociatedObject(material, NPGMaterialValidatedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!CGRectEqualToRect(overlay.frame, overlayFrame)) overlay.frame = overlayFrame;
     if (fabs(overlay.glassCornerRadius - radius) > 0.01) overlay.glassCornerRadius = radius;
-    if (overlay.isLiquidGlassReady) {
-        overlay.hidden = NO;
-        if (!material.hidden) material.hidden = YES;
-        objc_setAssociatedObject(material, NPGMaterialValidatedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else {
-        // Do not remove the native notification surface until the CA filter
-        // is confirmed attached by Liquid Dock's SpringBoard backdrop view.
-        overlay.hidden = YES;
-        if (material.hidden) material.hidden = NO;
-        objc_setAssociatedObject(material, NPGMaterialValidatedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    NPGApplyOverlayPresentation(material, overlay);
     objc_setAssociatedObject(material, NPGInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 

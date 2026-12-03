@@ -1,14 +1,14 @@
-# NotificationPlatterGlass 0.1.47
+# NotificationPlatterGlass 0.1.48
 
-Experimental **arm64e RootHide only** adapter for the installed Liquid Dock 1.1 CA/Metal renderer. Requires `com.hang.liquiddock (>= 1.1)` on iOS 16.x/17.x; NPG does not bundle the Dock backend binaries.
+Standalone CA/Metal liquid-glass notification card renderer for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. Does not require `com.hang.liquiddock`.
 
-- NPG retains notification/banner matching, platter frame and corner radius, content ordering, rim/shadow layers and action gestures. It creates Liquid Dock's `LGLiveBackdropView` with the existing `Notification` filter type. The native `MTMaterialView` stays visible until the runtime reports the filter attached.
-- Intended optical profile: IOR 1.9, refraction scale 2.8, blur 0, specular 0.25, saturation 6 (Liquid Dock 1.1 fixed preset). Actual rendering on notification-sized CA surfaces is unverified on-device; attached-filter state is not a substitute for visual verification.
-- The renderer remains the already-installed Dock SpringBoard/backboardd binary pair. This NPG change adds only a notification host adapter; it does not reconstruct or replace the private CA/Metal callback source. If the backend class or filter is unavailable, the old NPG surface and native material remain as fallback.
-- Build output is arm64e RootHide only because the required Liquid Dock package is arm64e-only.
+- NPG ships its own SpringBoard frontend (`NotificationPlatterGlass.dylib`) and backboardd Metal renderer (`NPGBackboardd.dylib`) using an isolated NPG filter/group/notification namespace (`com.ning.notificationplatterglass.liquidglass.*`).
+- Notification cards keep NPG's existing matching (short-look list cards, Live Activity/media cards, banners), platter geometry, corner radius, content z-order, rim/shadow layers, and swipe/action handling (`NPGActionGlass.m` remains unchanged).
+- While probing the first GPU pass, the native `MTMaterialView` stays visible and the standalone backdrop layer composites at near-zero alpha; NPG switches to the standalone liquid surface only after `NPGBackboardd` confirms `MTLCommandBufferStatusCompleted` for the active filter variant. If the backend fails to resolve QuartzCore symbols or render on a given iOS build, the native material remains intact.
+- Optical defaults in `Shared/LGHostRegistry.h`: IOR 1.9, refraction scale 2.8, blur 0, specular 0.25, dispersion 0. Actual visual appearance and stability require on-device verification.
 - Earlier NPG work retained: 2.00× edge-rim and raster optimization (0.1.43), banner hierarchy matching (0.1.44).
 
-Third-party provenance and adapter scope: `THIRD_PARTY_NOTICES.md`.
+Third-party provenance and license notice: `THIRD_PARTY_NOTICES.md`.
 
 - Rim glow (0.1.42): raise the shared multiplier from 1.50× to 1.80× in light and dark appearance. Preserve both glow profiles, shade, blur, shadow, sliders and gesture behavior.
 - Swipe stretch optimization (0.1.41): reuse only mathematically identical straight-section edge pixels while retaining the original full-resolution formulas for corners and transition bands. Vertical notification scrolling keeps the one-pass Live Activity content scan from 0.1.40.

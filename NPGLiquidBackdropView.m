@@ -1,24 +1,68 @@
 #import "NPGLiquidBackdropView.h"
+#import "Shared/NPGGlassProtocol.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#import <notify.h>
+#import <math.h>
 
-// The installed Liquid Dock SpringBoard dylib supplies the actual CA-backed
-// LGLiveBackdropView; its companion backboardd dylib supplies the Metal pass.
-// This adapter only constructs/positions that existing host view.
-static NSString *const kNPGFilterType = @"com.hang.liquiddock.liquidglass.notification";
-static NSString *const kNPGGroupName = @"Notification";
-static NSString *const kFilterAttachedNotification = @"LGLiveBackdropViewFilterDidAttach";
+static NSString *const kNPGFilterBase = @NPG_GLASS_NOTIFICATION_FILTER;
+static NSString *const kNPGGroupName = @NPG_GLASS_GROUP_NAME;
+static NSString *const kNPGGroupNamespace = @NPG_GLASS_GROUP_NAMESPACE;
+static CFStringRef const kNPGParametersReloaded = CFSTR(NPG_GLASS_PARAMETERS_RELOADED);
 
 @interface NPGLiquidBackdropView ()
-@property(nonatomic, strong) UIView *backend;
-@property(nonatomic, strong) id observer;
 @property(nonatomic, readwrite, getter=isFilterAttached) BOOL filterAttached;
+@property(nonatomic, readwrite, getter=isFilterRendered) BOOL filterRendered;
 @property(nonatomic, copy) void (^filterReadyHandler)(void);
-@property(nonatomic) BOOL readyWasAnnounced;
-- (void)npg_announceReadyIfNeeded;
+@property(nonatomic, copy) NSString *appliedFilterType;
+@property(nonatomic) NSUInteger retryGeneration;
+@property(nonatomic) NSUInteger retryCount;
+@property(nonatomic) BOOL retryScheduled;
+@property(nonatomic) int renderedNotifyToken;
+@property(nonatomic, copy) NSString *renderedNotifyName;
+- (NSString *)effectiveFilterType;
+- (void)configureBackdrop;
+- (void)scheduleBoundedRetry;
+- (void)cancelRenderedObserver;
+- (void)observeRenderedForFilterType:(NSString *)type;
+- (void)handleParametersReloaded;
+- (void)notifyFilterStateChanged;
 @end
 
+static NSHashTable<NPGLiquidBackdropView *> *sNPGReloadViews;
+static BOOL sNPGReloadObserverInstalled;
+
+static void NPGParametersDidReload(CFNotificationCenterRef center, void *observer,
+                                   CFStringRef name, const void *object,
+                                   CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)name; (void)object; (void)userInfo;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NPGLiquidBackdropView *view in sNPGReloadViews.allObjects) {
+            [view handleParametersReloaded];
+        }
+    });
+}
+
+static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
+    if (!view) return;
+    if (!sNPGReloadViews) sNPGReloadViews = [NSHashTable weakObjectsHashTable];
+    [sNPGReloadViews addObject:view];
+    if (sNPGReloadObserverInstalled) return;
+    sNPGReloadObserverInstalled = YES;
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+        NULL, NPGParametersDidReload, kNPGParametersReloaded, NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately);
+}
+
 @implementation NPGLiquidBackdropView
+@synthesize filterAttached = _filterAttached;
+@synthesize filterRendered = _filterRendered;
+@synthesize filterEnabled = _filterEnabled;
+
++ (Class)layerClass {
+    Class cls = NSClassFromString(@"CABackdropLayer");
+    return cls ?: CALayer.class;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -27,106 +71,235 @@ static NSString *const kFilterAttachedNotification = @"LGLiveBackdropViewFilterD
         self.userInteractionEnabled = NO;
         self.clipsToBounds = YES;
         self.layer.cornerCurve = kCACornerCurveContinuous;
-        [self ensureBackend];
+        _renderedNotifyToken = NOTIFY_TOKEN_INVALID;
     }
     return self;
 }
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window && !self.backend) [self ensureBackend];
-    [self applyLiquidFilter];
+    if (self.isFilterEnabled) [self applyLiquidFilter];
 }
 
-- (void)ensureBackend {
-    Class c = NSClassFromString(@"LGLiveBackdropView");
-    SEL init = NSSelectorFromString(@"initWithFrame:groupName:filterType:");
-    if (!c || ![c instancesRespondToSelector:init]) return;
+- (void)configureBackdrop {
+    Class cls = NSClassFromString(@"CABackdropLayer");
+    if (!cls || ![self.layer isKindOfClass:cls]) return;
+    @try {
+        [self.layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
+        [self.layer setValue:@NO forKey:@"windowServerAware"];
+        [self.layer setValue:kNPGGroupName forKey:@"groupName"];
+        [self.layer setValue:kNPGGroupNamespace forKey:@"groupNamespace"];
+        [self.layer setValue:@YES forKey:@"ignoresScreenClip"];
+        CGFloat area = MAX(1.0, self.bounds.size.width * self.bounds.size.height);
+        CGFloat scale = MIN(0.75, MAX(0.25, sqrt(8000.0 / area)));
+        [self.layer setValue:@(scale) forKey:@"scale"];
+    } @catch (__unused NSException *exception) {}
+}
 
-    if (!self.observer) {
-        __weak typeof(self) weakSelf = self;
-        self.observer = [[NSNotificationCenter defaultCenter]
-            addObserverForName:kFilterAttachedNotification object:nil queue:NSOperationQueue.mainQueue
-            usingBlock:^(NSNotification *note) {
-                typeof(self) strongSelf = weakSelf;
-                if (!strongSelf || note.object != strongSelf.backend) return;
-                SEL attached = NSSelectorFromString(@"lgFilterAttached");
-                if (![strongSelf.backend respondsToSelector:attached] ||
-                    !((BOOL (*)(id, SEL))objc_msgSend)(strongSelf.backend, attached)) return;
-                strongSelf.filterAttached = YES;
-                [strongSelf npg_announceReadyIfNeeded];
-            }];
+- (NSString *)effectiveFilterType {
+    CGFloat shortest = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds));
+    CGFloat radius = self.layer.cornerRadius;
+    CGFloat ratio = shortest > 0.0 ? fmin(fmax(radius / shortest, 0.0), 0.5) : 0.0;
+    NSInteger step = (NSInteger)llround(ratio * 32.0);
+    if (step < 0) step = 0;
+    if (step > 16) step = 16;
+    NSString *base = [kNPGFilterBase stringByAppendingFormat:@".r%ld", (long)step];
+    return self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
+        ? [base stringByAppendingString:@".dark"] : base;
+}
+
+- (void)scheduleBoundedRetry {
+    static const NSTimeInterval delays[] = {0.10, 0.30, 0.75, 1.50, 3.00};
+    if (!self.isFilterEnabled || self.retryScheduled || self.retryCount >= 5) return;
+    NSUInteger generation = self.retryGeneration;
+    NSTimeInterval delay = delays[self.retryCount++];
+    self.retryScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        NPGLiquidBackdropView *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.isFilterEnabled ||
+            strongSelf.retryGeneration != generation) return;
+        strongSelf.retryScheduled = NO;
+        [strongSelf applyLiquidFilter];
+    });
+}
+
+- (void)cancelRenderedObserver {
+    if (self.renderedNotifyToken != NOTIFY_TOKEN_INVALID) {
+        notify_cancel(self.renderedNotifyToken);
+        self.renderedNotifyToken = NOTIFY_TOKEN_INVALID;
     }
+    self.renderedNotifyName = nil;
+}
 
-    self.backend = ((id (*)(id, SEL, CGRect, id, id))objc_msgSend)(
-        [c alloc], init, self.bounds, kNPGGroupName, kNPGFilterType);
-    if (![self.backend isKindOfClass:UIView.class]) {
-        self.backend = nil;
+- (void)observeRenderedForFilterType:(NSString *)type {
+    if (!type.length) return;
+    NSString *notifyName = [type stringByAppendingString:@NPG_GLASS_RENDERED_SUFFIX];
+    if ([self.renderedNotifyName isEqualToString:notifyName] &&
+        self.renderedNotifyToken != NOTIFY_TOKEN_INVALID) {
+        uint64_t state = 0;
+        if (notify_get_state(self.renderedNotifyToken, &state) == NOTIFY_STATUS_OK && state != 0) {
+            if (!self.filterRendered) {
+                self.filterRendered = YES;
+                [self notifyFilterStateChanged];
+            }
+        }
         return;
     }
-    self.backend.userInteractionEnabled = NO;
-    self.backend.backgroundColor = UIColor.clearColor;
-    self.backend.opaque = NO;
-    self.backend.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.backend.layer.cornerCurve = kCACornerCurveContinuous;
-    self.backend.layer.masksToBounds = YES;
-    [self addSubview:self.backend];
-    [self setNeedsLayout];
+    [self cancelRenderedObserver];
+    int token = NOTIFY_TOKEN_INVALID;
+    __weak typeof(self) weakSelf = self;
+    NSString *expectedType = [type copy];
+    uint32_t status = notify_register_dispatch(
+        notifyName.UTF8String, &token, dispatch_get_main_queue(), ^(int notifyToken) {
+            NPGLiquidBackdropView *strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.isFilterEnabled || !strongSelf.isFilterAttached ||
+                ![strongSelf.appliedFilterType isEqualToString:expectedType]) return;
+            uint64_t state = 0;
+            if (notify_get_state(notifyToken, &state) != NOTIFY_STATUS_OK || state == 0) return;
+            if (!strongSelf.isFilterRendered) {
+                strongSelf.filterRendered = YES;
+                [strongSelf notifyFilterStateChanged];
+            }
+        });
+    if (status != NOTIFY_STATUS_OK) return;
+    self.renderedNotifyToken = token;
+    self.renderedNotifyName = notifyName;
+    uint64_t state = 0;
+    if (notify_get_state(token, &state) == NOTIFY_STATUS_OK && state != 0) {
+        self.filterRendered = YES;
+    }
+}
+
+- (void)handleParametersReloaded {
+    if (!self.isFilterEnabled) return;
+    BOOL hadState = self.filterAttached || self.filterRendered;
+    [self cancelRenderedObserver];
+    self.filterAttached = NO;
+    self.filterRendered = NO;
+    self.appliedFilterType = nil;
+    self.retryCount = 0;
+    self.retryGeneration++;
+    self.retryScheduled = NO;
+    if (hadState) [self notifyFilterStateChanged];
     [self applyLiquidFilter];
 }
 
-- (BOOL)isFilterAttached {
-    SEL s = NSSelectorFromString(@"lgFilterAttached");
-    return self.backend && [self.backend respondsToSelector:s] &&
-           ((BOOL (*)(id, SEL))objc_msgSend)(self.backend, s);
+- (void)notifyFilterStateChanged {
+    if (self.filterReadyHandler) self.filterReadyHandler();
 }
 
-- (void)npg_announceReadyIfNeeded {
-    if (!self.isFilterAttached || self.readyWasAnnounced || !self.filterReadyHandler) return;
-    self.readyWasAnnounced = YES;
-    self.filterReadyHandler();
+- (void)setFilterReadyHandler:(void (^)(void))handler {
+    _filterReadyHandler = [handler copy];
+    if (self.filterAttached || self.filterRendered) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf notifyFilterStateChanged];
+        });
+    }
 }
 
-- (void)setFilterReadyHandler:(void (^)(void))filterReadyHandler {
-    _filterReadyHandler = [filterReadyHandler copy];
-    if (self.isFilterAttached)
-        dispatch_async(dispatch_get_main_queue(), ^{ [self npg_announceReadyIfNeeded]; });
+- (BOOL)isFilterAttached { return _filterAttached; }
+- (BOOL)isFilterRendered { return _filterRendered; }
+- (BOOL)isFilterEnabled { return _filterEnabled; }
+
+- (void)setFilterEnabled:(BOOL)enabled {
+    if (_filterEnabled == enabled) return;
+    _filterEnabled = enabled;
+    self.retryGeneration++;
+    self.retryCount = 0;
+    self.retryScheduled = NO;
+    if (!enabled) {
+        [self cancelRenderedObserver];
+        @try { self.layer.filters = nil; } @catch (__unused NSException *exception) {}
+        self.filterAttached = NO;
+        self.filterRendered = NO;
+        self.appliedFilterType = nil;
+        [self notifyFilterStateChanged];
+        return;
+    }
+    NPGRegisterReloadView(self);
+    [self applyLiquidFilter];
 }
 
 - (void)applyLiquidFilter {
-    if (!self.backend) [self ensureBackend];
-    SEL s = NSSelectorFromString(@"applyFilters");
-    if (self.backend && [self.backend respondsToSelector:s])
-        ((void (*)(id, SEL))objc_msgSend)(self.backend, s);
-    self.filterAttached = self.isFilterAttached;
-    [self npg_announceReadyIfNeeded];
+    if (!self.isFilterEnabled) return;
+    Class backdropCls = NSClassFromString(@"CABackdropLayer");
+    if (!backdropCls || ![self.layer isKindOfClass:backdropCls] || CGRectIsEmpty(self.bounds)) return;
+    NPGRegisterReloadView(self);
+    [self configureBackdrop];
+    NSString *type = [self effectiveFilterType];
+    Class filterCls = NSClassFromString(@"CAFilter");
+    SEL factory = NSSelectorFromString(@"filterWithType:");
+    id filter = (filterCls && [filterCls respondsToSelector:factory])
+        ? ((id (*)(Class, SEL, NSString *))objc_msgSend)(filterCls, factory, type) : nil;
+    if (!filter) {
+        BOOL hadState = self.filterAttached || self.filterRendered;
+        [self cancelRenderedObserver];
+        self.filterAttached = NO;
+        self.filterRendered = NO;
+        self.appliedFilterType = nil;
+        if (hadState) [self notifyFilterStateChanged];
+        [self scheduleBoundedRetry];
+        return;
+    }
+
+    NSString *existingType = nil;
+    @try {
+        NSArray *filters = self.layer.filters;
+        if (filters.count == 1) existingType = [filters.firstObject valueForKey:@"type"];
+    } @catch (__unused NSException *exception) {}
+    if ([existingType isEqualToString:type] && [self.appliedFilterType isEqualToString:type]) {
+        self.filterAttached = YES;
+        [self observeRenderedForFilterType:type];
+        return;
+    }
+    BOOL wasRendered = self.filterRendered;
+    self.filterRendered = NO;
+    [self observeRenderedForFilterType:type];
+    @try {
+        [self.layer setValue:@1.0 forKey:@"zoom"];
+        self.layer.filters = @[filter];
+    } @catch (__unused NSException *exception) {
+        [self cancelRenderedObserver];
+        self.filterAttached = NO;
+        self.filterRendered = NO;
+        if (wasRendered) [self notifyFilterStateChanged];
+        [self scheduleBoundedRetry];
+        return;
+    }
+    self.appliedFilterType = type;
+    self.filterAttached = YES;
+    self.retryGeneration++;
+    self.retryCount = 0;
+    self.retryScheduled = NO;
+    [self notifyFilterStateChanged];
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    self.backend.frame = self.bounds;
-    self.backend.layer.cornerRadius = self.layer.cornerRadius;
-    self.backend.layer.cornerCurve = kCACornerCurveContinuous;
-    self.backend.layer.masksToBounds = YES;
-    SEL shapeRect = NSSelectorFromString(@"setLgShapeRect:");
-    SEL shapeRadius = NSSelectorFromString(@"setLgShapeCornerRadius:");
-    if ([self.backend respondsToSelector:shapeRect])
-        ((void (*)(id, SEL, CGRect))objc_msgSend)(self.backend, shapeRect, self.bounds);
-    if ([self.backend respondsToSelector:shapeRadius])
-        ((void (*)(id, SEL, CGFloat))objc_msgSend)(self.backend, shapeRadius, self.layer.cornerRadius);
-    [self applyLiquidFilter];
+    if (self.isFilterEnabled) [self applyLiquidFilter];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     [super traitCollectionDidChange:previous];
-    if (previous.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
+    if (self.isFilterEnabled && previous.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
+        BOOL hadState = self.filterAttached || self.filterRendered;
+        [self cancelRenderedObserver];
         self.filterAttached = NO;
+        self.filterRendered = NO;
+        self.appliedFilterType = nil;
+        self.retryGeneration++;
+        self.retryCount = 0;
+        self.retryScheduled = NO;
+        if (hadState) [self notifyFilterStateChanged];
         [self applyLiquidFilter];
     }
 }
 
 - (void)dealloc {
-    if (self.observer) [[NSNotificationCenter defaultCenter] removeObserver:self.observer];
+    [self cancelRenderedObserver];
 }
 
 @end

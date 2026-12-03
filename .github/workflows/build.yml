@@ -6,9 +6,11 @@ on:
         description: Architecture to build
         type: choice
         required: true
-        default: arm64e
+        default: both
         options:
+          - both
           - arm64e
+          - arm64
 permissions:
   contents: read
 jobs:
@@ -17,11 +19,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: arm64e
-            scheme: roothide
-            package_dir: roothide
+      matrix: ${{ fromJSON(inputs.architecture == 'both' && '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless","deb_arch":"iphoneos-arm64"},{"arch":"arm64e","scheme":"roothide","package_dir":"roothide","deb_arch":"iphoneos-arm64e"}]}' || inputs.architecture == 'arm64e' && '{"include":[{"arch":"arm64e","scheme":"roothide","package_dir":"roothide","deb_arch":"iphoneos-arm64e"}]}' || '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless","deb_arch":"iphoneos-arm64"}]}') }}
 
     steps:
       - uses: actions/checkout@v4
@@ -48,8 +46,38 @@ jobs:
           mkdir -p packages/${{ matrix.package_dir }}
           for deb in packages/*.deb; do cp "$deb" packages/${{ matrix.package_dir }}/; done
           rm -f packages/*.deb
+      - name: Verify ${{ matrix.scheme }} ${{ matrix.arch }} package
+        run: |
+          set -euo pipefail
+          pkg="$(find packages/${{ matrix.package_dir }} -maxdepth 1 -type f -name '*.deb' | head -n 1)"
+          test -n "$pkg"
+          dpkg-deb -f "$pkg" Package Version Architecture Depends
+          test "$(dpkg-deb -f "$pkg" Architecture)" = "${{ matrix.deb_arch }}"
+          if dpkg-deb -f "$pkg" Depends | grep -q 'com\.hang\.liquiddock'; then
+            echo "ERROR: unexpected com.hang.liquiddock dependency"
+            exit 1
+          fi
+          listing="$(dpkg-deb -c "$pkg")"
+          echo "$listing"
+          for expected in NotificationPlatterGlass.dylib NotificationPlatterGlass.plist NPGBackboardd.dylib NPGBackboardd.plist NotificationPlatterGlassPrefs; do
+            echo "$listing" | grep -q "$expected" || { echo "ERROR: missing $expected"; exit 1; }
+          done
+          if echo "$listing" | grep -q 'HangLiquidDock'; then
+            echo "ERROR: unexpected HangLiquidDock artifact in package"
+            exit 1
+          fi
+          tmp="$(mktemp -d)"
+          dpkg-deb -x "$pkg" "$tmp"
+          for bin in NotificationPlatterGlass.dylib NPGBackboardd.dylib NotificationPlatterGlassPrefs; do
+            path="$(find "$tmp" -type f -name "$bin" | head -n 1)"
+            test -n "$path"
+            echo "=== $path ==="
+            lipo -archs "$path"
+            otool -hv "$path"
+          done
+          rm -rf "$tmp"
       - uses: actions/upload-artifact@v4
         with:
-          name: notification-platter-glass-0.1.47-${{ matrix.package_dir }}-${{ matrix.arch }}
+          name: notification-platter-glass-0.1.48-${{ matrix.package_dir }}-${{ matrix.arch }}
           path: packages/${{ matrix.package_dir }}/*.deb
           if-no-files-found: error
