@@ -2,7 +2,6 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
-#import <math.h>
 #import "NPGGlassPlatterView.h"
 #import "NPGActionGlass.h"
 
@@ -16,7 +15,6 @@ static const void *NPGInstallingKey = &NPGInstallingKey;
 static const void *NPGMaterialCacheKey = &NPGMaterialCacheKey;
 static const void *NPGMaterialScanTimeKey = &NPGMaterialScanTimeKey;
 static const void *NPGMaterialValidatedKey = &NPGMaterialValidatedKey;
-static const void *NPGMaterialSuppressedKey = &NPGMaterialSuppressedKey;
 static const void *NPGPlatterScanPendingKey = &NPGPlatterScanPendingKey;
 static const void *NPGPlatterScanScheduleTimeKey = &NPGPlatterScanScheduleTimeKey;
 static const void *NPGHostingScanTimeKey = &NPGHostingScanTimeKey;
@@ -25,7 +23,6 @@ static const CFTimeInterval NPGPlatterScanScheduleInterval = 1.00;
 static IMP NPGOrigPlatterLayout;
 static IMP NPGOrigPlatterDidMove;
 static IMP NPGOrigMaterialLayout;
-static IMP NPGOrigMaterialSetHidden;
 static IMP NPGOrigHostingLayout;
 
 static BOOL NPGHasClassInAncestors(UIView *view, NSString *name) {
@@ -123,36 +120,16 @@ static void NPGRestoreMaterial(UIView *material) {
     [overlay removeFromSuperview];
     objc_setAssociatedObject(material, NPGOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(material, NPGMaterialValidatedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(material, NPGMaterialSuppressedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     material.hidden = NO;
-}
-
-static BOOL NPGUsableCardFrame(CGRect frame) {
-    return isfinite(frame.origin.x) && isfinite(frame.origin.y) &&
-        isfinite(frame.size.width) && isfinite(frame.size.height) &&
-        frame.size.width > 2.0 && frame.size.height > 2.0;
-}
-
-static void NPGApplyOverlayPresentation(UIView *material, NPGGlassPlatterView *overlay) {
-    if (overlay.hidden) overlay.hidden = NO;
-    objc_setAssociatedObject(material, NPGMaterialSuppressedKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!material.hidden) material.hidden = YES;
-    objc_setAssociatedObject(material, NPGMaterialValidatedKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void NPGUpdateMaterial(UIView *material) {
     if (!NSThread.isMainThread) return;
-    if ([objc_getAssociatedObject(material, NPGInstallingKey) boolValue]) return;
-    if (!material.window || !NPGUsableCardFrame(material.bounds)) {
-        NPGRestoreMaterial(material);
-        return;
-    }
+    if (CGRectIsEmpty(material.bounds)) { NPGRestoreMaterial(material); return; }
     UIView *parent = material.superview;
     if (parent == nil) { NPGRestoreMaterial(material); return; }
     NPGGlassPlatterView *overlay = objc_getAssociatedObject(material, NPGOverlayKey);
-    if (overlay && overlay.superview == parent && material.hidden && !overlay.hidden &&
+    if (overlay && overlay.superview == parent && material.hidden &&
         [objc_getAssociatedObject(material, NPGMaterialValidatedKey) boolValue]) {
         UIView *host = NPGAncestorWithClass(material, @"PLPlatterView");
         BOOL confirmedShortLook = host &&
@@ -163,7 +140,6 @@ static void NPGUpdateMaterial(UIView *material) {
             NSUInteger overlayIndex = [parent.subviews indexOfObjectIdenticalTo:overlay];
             if (materialIndex != NSNotFound && overlayIndex != NSNotFound && overlayIndex == materialIndex + 1) {
                 CGRect frame = [host convertRect:host.bounds toView:parent];
-                if (!NPGUsableCardFrame(frame)) { NPGRestoreMaterial(material); return; }
                 CGFloat radius = host.layer.cornerRadius;
                 if (radius <= 0) radius = material.layer.cornerRadius;
                 if (radius <= 0) radius = MIN(frame.size.width, frame.size.height) * 0.24;
@@ -178,43 +154,47 @@ static void NPGUpdateMaterial(UIView *material) {
         return;
     }
     if (overlay && overlay.superview != parent) {
-        NPGRestoreMaterial(material);
+        [overlay removeFromSuperview];
+        objc_setAssociatedObject(material, NPGOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         overlay = nil;
     }
+    if ([objc_getAssociatedObject(material, NPGInstallingKey) boolValue]) return;
     UIView *platterHost = NPGAncestorWithClass(material, @"PLPlatterView");
     CGRect overlayFrame = platterHost
         ? [platterHost convertRect:platterHost.bounds toView:parent]
         : [material convertRect:material.bounds toView:parent];
-    if (!NPGUsableCardFrame(overlayFrame)) { NPGRestoreMaterial(material); return; }
     CGFloat radius = platterHost.layer.cornerRadius;
     if (radius <= 0) radius = material.layer.cornerRadius;
     if (radius <= 0) radius = MIN(overlayFrame.size.width, overlayFrame.size.height) * 0.24;
     NSUInteger materialIndex = [parent.subviews indexOfObjectIdenticalTo:material];
-    if (materialIndex == NSNotFound) { NPGRestoreMaterial(material); return; }
-    NSUInteger overlayIndex = materialIndex + 1;
+    if (materialIndex == NSNotFound) materialIndex = 0;
+    NSUInteger overlayIndex = MIN(materialIndex + 1, parent.subviews.count);
     NSUInteger currentOverlayIndex = overlay ? [parent.subviews indexOfObjectIdenticalTo:overlay] : NSNotFound;
-    if (overlay != nil && overlay.superview == parent && material.hidden && !overlay.hidden &&
+    if (overlay != nil && overlay.superview == parent && material.hidden &&
         currentOverlayIndex == overlayIndex && CGRectEqualToRect(overlay.frame, overlayFrame) &&
         fabs(overlay.glassCornerRadius - radius) < 0.01) return;
     objc_setAssociatedObject(material, NPGInstallingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    BOOL creatingOverlay = overlay == nil;
-    if (creatingOverlay) {
-        overlay = [[NPGGlassPlatterView alloc] initWithFrame:overlayFrame notificationCard:YES];
-        if (!overlay) {
-            objc_setAssociatedObject(material, NPGInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return;
-        }
-        overlay.hidden = YES;
+    if (platterHost == nil) {
+        platterHost = NPGAncestorWithClass(material, @"PLPlatterView");
+        if (platterHost == nil) platterHost = parent;
+    }
+    if (overlay == nil) {
+        overlay = [[NPGGlassPlatterView alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(material, NPGOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (overlay.superview != nil && overlay.superview != parent) {
+        [overlay removeFromSuperview];
     }
     if (overlay.superview != parent || [parent.subviews indexOfObjectIdenticalTo:overlay] != overlayIndex) {
-        // Preserve the card's existing layer order without detaching its glass.
-        [parent insertSubview:overlay aboveSubview:material];
+        if (overlay.superview == parent) [overlay removeFromSuperview];
+        materialIndex = [parent.subviews indexOfObjectIdenticalTo:material];
+        if (materialIndex == NSNotFound) materialIndex = 0;
+        overlayIndex = MIN(materialIndex + 1, parent.subviews.count);
+        [parent insertSubview:overlay atIndex:overlayIndex];
     }
+    objc_setAssociatedObject(material, NPGMaterialValidatedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!CGRectEqualToRect(overlay.frame, overlayFrame)) overlay.frame = overlayFrame;
     if (fabs(overlay.glassCornerRadius - radius) > 0.01) overlay.glassCornerRadius = radius;
-    if (creatingOverlay) [overlay layoutIfNeeded];
-    NPGApplyOverlayPresentation(material, overlay);
+    if (!material.hidden) material.hidden = YES;
     objc_setAssociatedObject(material, NPGInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -333,19 +313,6 @@ static void NPGMaterialLayout(id self, SEL cmd) {
         NPGUpdateMaterial(material);
 }
 
-static void NPGMaterialSetHidden(id self, SEL cmd, BOOL hidden) {
-    if (!hidden && [objc_getAssociatedObject(self, NPGMaterialSuppressedKey) boolValue]) {
-        NPGGlassPlatterView *overlay = objc_getAssociatedObject(self, NPGOverlayKey);
-        UIView *material = (UIView *)self;
-        if (overlay && overlay.superview == material.superview &&
-            material.window && overlay.window == material.window &&
-            !overlay.hidden && NPGUsableCardFrame(overlay.bounds)) {
-            hidden = YES;
-        }
-    }
-    if (NPGOrigMaterialSetHidden) ((void (*)(id, SEL, BOOL))NPGOrigMaterialSetHidden)(self, cmd, hidden);
-}
-
 static BOOL NPGInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original) {
     Method method = class_getInstanceMethod(cls, selector);
     if (method == NULL) return NO;
@@ -372,7 +339,6 @@ __attribute__((constructor)) static void NPGInit(void) {
         static BOOL platterDidMoveInstalled = NO;
         static BOOL hostingLayoutInstalled = NO;
         static BOOL materialLayoutInstalled = NO;
-        static BOOL materialSetHiddenInstalled = NO;
         Class platterClass = objc_getClass("PLPlatterView");
         if (platterClass != Nil) {
             if (!platterLayoutInstalled)
@@ -384,11 +350,7 @@ __attribute__((constructor)) static void NPGInit(void) {
         if (hostingClass != Nil && !hostingLayoutInstalled)
             hostingLayoutInstalled = NPGInstallMethod(hostingClass, @selector(layoutSubviews), (IMP)NPGHostingLayout, &NPGOrigHostingLayout);
         Class materialClass = objc_getClass("MTMaterialView");
-        if (materialClass != Nil) {
-            if (!materialLayoutInstalled)
-                materialLayoutInstalled = NPGInstallMethod(materialClass, @selector(layoutSubviews), (IMP)NPGMaterialLayout, &NPGOrigMaterialLayout);
-            if (!materialSetHiddenInstalled)
-                materialSetHiddenInstalled = NPGInstallMethod(materialClass, @selector(setHidden:), (IMP)NPGMaterialSetHidden, &NPGOrigMaterialSetHidden);
-        }
+        if (materialClass != Nil && !materialLayoutInstalled)
+            materialLayoutInstalled = NPGInstallMethod(materialClass, @selector(layoutSubviews), (IMP)NPGMaterialLayout, &NPGOrigMaterialLayout);
     }
 }

@@ -1,15 +1,11 @@
-# NotificationPlatterGlass 0.1.6
+# NotificationPlatterGlass 0.1.44
 
-Notification card glass for iOS 16.x/17.x, with **arm64 rootless** and **arm64e RootHide** build targets. No Liquid Dock dependency.
+Notification-card glass for iOS 17.2.1, packaged for arm64 rootless and arm64e RootHide.
 
-- Cards use one system `gaussianBlur` filter (radius `15.0`) on a `CABackdropLayer` below the existing translucent UIKit fill (light `#FFFFFF42`, dark `#18181C4D`). The system blurs the backdrop; NPG does not copy or remap the background, adjust its saturation, or add refraction. If the system filter is unavailable, the tint stays visible on its own.
-- The existing 2.00× rim, shadow, rounded card sizing, content order, and swipe gestures are unchanged. The native material stays hidden only while the card's replacement is attached and valid.
-- The old backboardd renderer is not built or shipped. Blur controls, including `Regular（固定）`, continue to apply to operation buttons only. Rim controls still affect the cards and buttons as before.
-- Debian revision `0.1.6-5` adds the single Gaussian layer to the tint-only `0.1.6-4` package. Appearance and scroll behavior still need on-device verification.
-
-## Historical changes
-
-Earlier CA/Metal card renderers are retained in Git history (0.1.52: `f5fb52c`; 0.1.6-3: `df1be2e`). Historical upstream attribution is in `THIRD_PARTY_NOTICES.md`.
+- Banner support (0.1.44): target the observed `NCDimmableView` → `NCNotificationShortLookView` → `PLPlatterView` hierarchy, excluding notification-list and supplementary-hosting paths. Replace only the direct `MTMaterialView` whose layer identifies `MTMaterialLayer`; nested materials remain untouched. Runtime banner appearance still needs device verification.
+- Thermal workload optimization (0.1.43): retain the same full-resolution shade/glow formulas and 2.00× rim multiplier. Reuse mathematically identical flat-edge pixels and omit only a conservative inner region whose existing 8-bit shade and glow formulas evaluate to zero. No blur, opacity, shadow, gesture or notification selection behavior is intentionally reduced. Device thermal impact remains to be measured.
+- Rim glow (0.1.43): increase the shared light/dark multiplier from 1.80× to 2.00×; profiles and user brightness/thickness controls remain unchanged.
+- Vertical notification scrolling retains the one-pass Live Activity content scan introduced in 0.1.40.
 
 - Rim glow (0.1.42): raise the shared multiplier from 1.50× to 1.80× in light and dark appearance. Preserve both glow profiles, shade, blur, shadow, sliders and gesture behavior.
 - Swipe stretch optimization (0.1.41): reuse only mathematically identical straight-section edge pixels while retaining the original full-resolution formulas for corners and transition bands. Vertical notification scrolling keeps the one-pass Live Activity content scan from 0.1.40.

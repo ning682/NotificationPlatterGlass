@@ -1,14 +1,13 @@
 THEOS ?= $(HOME)/theos
 ARCHS ?= arm64e
-TARGET = iphone:clang:16.5:16.0
-export ARCHS TARGET
+TARGET = iphone:clang:16.5:15.0
 THEOS_LAYOUT_DIR = layout
 INSTALL_TARGET_PROCESSES = SpringBoard
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = NotificationPlatterGlass
 NotificationPlatterGlass_FILES = Tweak.xm NPGGlassPlatterView.m NPGActionGlass.m
-NotificationPlatterGlass_CFLAGS = -fobjc-arc -I$(THEOS_PROJECT_DIR) -Wall -Wextra -Werror
+NotificationPlatterGlass_CFLAGS = -fobjc-arc -Wall -Wextra -Werror
 NotificationPlatterGlass_FRAMEWORKS = UIKit QuartzCore CoreFoundation
 NotificationPlatterGlass_LIBRARIES = substrate
 

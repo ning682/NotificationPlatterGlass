@@ -19,8 +19,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.architecture == 'both' && '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless","deb_arch":"iphoneos-arm64"},{"arch":"arm64e","scheme":"roothide","package_dir":"roothide","deb_arch":"iphoneos-arm64e"}]}' || inputs.architecture == 'arm64e' && '{"include":[{"arch":"arm64e","scheme":"roothide","package_dir":"roothide","deb_arch":"iphoneos-arm64e"}]}' || '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless","deb_arch":"iphoneos-arm64"}]}') }}
-
+      matrix: ${{ fromJSON(inputs.architecture == 'both' && '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless"},{"arch":"arm64e","scheme":"roothide","package_dir":"roothide"}]}' || inputs.architecture == 'arm64e' && '{"include":[{"arch":"arm64e","scheme":"roothide","package_dir":"roothide"}]}' || '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless"}]}') }}
     steps:
       - uses: actions/checkout@v4
       - name: Run scoped source checks
@@ -42,43 +41,12 @@ jobs:
         run: |
           set -euo pipefail
           make clean
-          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} PACKAGE_VERSION=0.1.6-5
+          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }}
           mkdir -p packages/${{ matrix.package_dir }}
           for deb in packages/*.deb; do cp "$deb" packages/${{ matrix.package_dir }}/; done
           rm -f packages/*.deb
-      - name: Verify ${{ matrix.scheme }} ${{ matrix.arch }} package
-        run: |
-          set -euo pipefail
-          pkg="$(find packages/${{ matrix.package_dir }} -maxdepth 1 -type f -name '*.deb' | head -n 1)"
-          test -n "$pkg"
-          dpkg-deb -f "$pkg" Package Version Architecture Depends
-          test "$(dpkg-deb -f "$pkg" Version)" = '0.1.6-5'
-          test "$(dpkg-deb -f "$pkg" Architecture)" = "${{ matrix.deb_arch }}"
-          if [[ "$(dpkg-deb -f "$pkg" Depends)" == *com.hang.liquiddock* ]]; then
-            echo "ERROR: unexpected com.hang.liquiddock dependency"
-            exit 1
-          fi
-          listing="$(dpkg-deb -c "$pkg")"
-          echo "$listing"
-          for expected in NotificationPlatterGlass.dylib NotificationPlatterGlass.plist NotificationPlatterGlassPrefs; do
-            grep -Fq "$expected" <<< "$listing" || { echo "ERROR: missing $expected"; exit 1; }
-          done
-          if grep -iqE 'backboardd|HangLiquidDock|NPGLiquidBackdrop' <<< "$listing"; then
-            echo "ERROR: legacy backdrop renderer found in Gaussian package"
-            exit 1
-          fi
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          dpkg-deb -x "$pkg" "$tmp"
-          for bin in NotificationPlatterGlass.dylib NotificationPlatterGlassPrefs; do
-            path="$(find "$tmp" -type f -name "$bin" | head -n 1)"
-            test -n "$path"
-            echo "=== $path ==="
-            test "$(lipo -archs "$path")" = '${{ matrix.arch }}'
-            otool -hv "$path"
-          done
       - uses: actions/upload-artifact@v4
         with:
-          name: notification-platter-glass-0.1.6-gaussian-${{ matrix.package_dir }}-${{ matrix.arch }}
+          name: notification-platter-glass-0.1.44-${{ matrix.package_dir }}-${{ matrix.arch }}
           path: packages/${{ matrix.package_dir }}/*.deb
           if-no-files-found: error

@@ -14,20 +14,19 @@ for value in ('UIVisualEffectView', 'UIBlurEffect', 'UIBlurEffectStyleSystemChro
               'NPGBlurStyleForIndex', 'NPGReadBlurStyle', 'npg_updateBlurStyle',
               'CFNotificationCenterAddObserver', 'plusL', 'kShadowSigma = 2.8',
               'kShadowOffset = 8.03', 'kShadowOpacity = 0.015', 'kEdgeRimIntensity = 2.00',
-              'overlapOcclusionView.hidden = YES', 'BlurIntensityPercent', 'BlurOpacityPercent',
+              'overlapOcclusionView.hidden = fixed', 'BlurIntensityPercent', 'BlurOpacityPercent',
               'lightScale * 1.15', 'NPGCoverage',
               'NPGReadEdgeValue', 'npg_updateEdges', 'EdgeBrightnessPercent',
               'EdgeThicknessPercent', 'gl * vertical * inside'):
     assert value in npg, value
 assert 'NPGReadBlurIntensity' in npg and 'NPGReadBlurOpacity' in npg
-assert 'CFPreferencesAppSynchronize(kNPGPreferencesDomain);' in npg
 assert 'kNPGBlurOpacityKey' in npg and 'BlurOpacityPercent' in npg
 assert '_dynamicBlurView.maskView = _blurOpacityMaskView' in npg
 assert 'CGFloat maskAlpha = self.blurOpacity;' in npg
 assert '_dynamicBlurView.alpha = 1.0' in npg
 assert 'blurOpacity * 0.50' not in npg and '50% of BlurOpacityPercent' not in (root / 'README.md').read_text()
 assert '[platterHost convertRect:platterHost.bounds toView:parent]' in src
-assert 'Version: 0.1.6' in control
+assert 'Version: 0.1.44' in control
 assert 'blurOpacity' in header and 'npg_applyBlurOpacity' in npg
 assert 'NPGReadGlassOpacity' not in npg and 'GlassOpacityPercent' not in npg
 assert 'glassOpacity' not in header and 'opacityMaskView' not in npg
@@ -60,7 +59,7 @@ assert 'NPGCollectMaterials(root, cache)' in src
 assert 'CGRectEqualToRect(overlay.frame, overlayFrame)' in src
 assert 'if (!CGRectEqualToRect(_platter.frame, body)) _platter.frame = body' in npg
 assert '_dynamicBlurView.maskView != _blurOpacityMaskView' in npg
-assert 'overlapOcclusionView.hidden = YES' in npg
+assert 'overlapOcclusionView.hidden = fixed' in npg
 assert 'CGFloat veilAlpha = 0.65;' in npg
 assert '* self.blurOpacity' not in npg[npg.index('CGFloat veilAlpha ='):npg.index('if (fabs(_overlapOcclusionView.alpha') + 1]
 assert 'colorWithWhite:0.42 alpha:0.78' in npg and 'colorWithWhite:0.72 alpha:0.78' in npg
@@ -79,8 +78,8 @@ assert '0.50 + thickness' in npg
 assert 'CGFloat nx = 0, ny = dy < 0 ? -1 : 1' in npg
 assert 'NPGFixedEdgeImage' not in npg and 'CAShapeLayer' not in npg
 assert 'BOOL fixed = nextStyle == 20' in npg
-assert '_dynamicBlurView.hidden = self.blurStyleIndex == 20' in npg
-assert '_fixedMaterialView.hidden = self.blurStyleIndex != 20' in npg
+assert '_dynamicBlurView.hidden = fixed' in npg
+assert '_fixedMaterialView.hidden = !fixed' in npg
 assert 'material.hidden = YES' in src
 assert '固定' in (root / 'Prefs/Root.plist').read_text()
 assert 'Regular（固定）' in (root / 'README.md').read_text()
@@ -112,7 +111,7 @@ assert 'if (liveActivity || banner) return view.superview == platter;' in src
 assert 'PLPlatterView' in src and 'MTMaterialLayer' in src and 'platters' in src
 assert 'UIAlertController' not in src and 'NCBadgedIconView' not in src
 assert filter_data['Filter']['Bundles'] == ['com.apple.springboard']
-assert 'Version: 0.1.6' in control and 'Architecture: iphoneos-arm' in control
+assert 'Version: 0.1.44' in control and 'Architecture: iphoneos-arm' in control
 
 # Button integration is separate from the existing card-material route.
 actions = (root / 'NPGActionGlass.m').read_text()
@@ -144,58 +143,10 @@ assert 'glass.userInteractionEnabled = NO' in actions and 'glass.accessibilityEl
 assert 'layer.mask == state.transparentMask' in actions and 'layer.mask = state.originalMask' in actions
 assert 'if (*original) return;' in actions and 'method_getNumberOfArguments(method) != 2' in actions
 workflow = (root / '.github/workflows/build.yml').read_text()
-assert 'notification-platter-glass-0.1.6-' in workflow
-assert 'options:\n          - both\n          - arm64e\n          - arm64' in workflow
-assert '"scheme":"rootless"' in workflow and '"scheme":"roothide"' in workflow
+assert 'notification-platter-glass-0.1.44-' in workflow
+assert "options:\n          - both\n          - arm64e\n          - arm64" in workflow
+assert "inputs.architecture == 'arm64e'" in workflow and "'arm64e'" in workflow
 assert 'runs-on: macos-15-intel' in workflow
-assert 'com.hang.liquiddock' not in control
-assert 'INSTALL_TARGET_PROCESSES = SpringBoard\n' in makefile
-assert 'SUBPROJECTS' not in makefile and 'aggregate.mk' not in makefile
-assert 'PACKAGE_VERSION=0.1.6-5' in workflow and 'notification-platter-glass-0.1.6-gaussian-' in workflow
-assert 'backboardd|HangLiquidDock|NPGLiquidBackdrop' in workflow
-assert '\n  push:' not in workflow and '\n  workflow_dispatch:' in workflow
-for path in ('NPGBackboardd', 'NPGLiquidBackdropView.m', 'NPGLiquidBackdropView.h'):
-    assert not (root / path).exists(), path
-assert not any(any(needle in p.name.lower() for needle in ('backboardd', 'hangliquiddock', 'liquidbackdrop'))
-               for p in (root / 'layout').rglob('*'))
-
-# Only the card helper installs the system Gaussian. The old custom renderer
-# and the button blur preferences are not part of that path.
-for forbidden in ('NPGLiquidBackdropView', 'standaloneLiquidGlass', 'liquidGlassReady',
-                  'isLiquidGlassReady', 'colorSaturate', 'Metal/Metal.h'):
-    assert all(forbidden not in text for text in (src, npg, actions, header, makefile)), forbidden
-assert npg.count('@"CABackdropLayer"') == npg.count('@"CAFilter"') == npg.count('@"gaussianBlur"') == 1
-assert 'kNPGCardGaussianRadius = 15.0;' in npg
-blur_factory = npg.split('static CALayer *NPGCreateCardGaussianLayer(void) {', 1)[1].split('static UIBlurEffectStyle', 1)[0]
-for expected in ('@"CABackdropLayer"', '@"CAFilter"', '@"gaussianBlur"',
-                 '@(kNPGCardGaussianRadius) forKey:@"inputRadius"',
-                 'backdrop.filters = @[gaussian];', 'return nil;'):
-    assert expected in blur_factory, expected
-assert not any(key in blur_factory for key in ('groupName', 'groupNamespace', 'zoom'))
-setup = npg.split('- (void)npg_setup {', 1)[1].split('- (void)npg_setupButtonMaterial {', 1)[0]
-tint = setup.split('if (self.isNotificationCard) {', 1)[1].split('} else {', 1)[0]
-assert '_cardTintView.backgroundColor = [UIColor colorWithDynamicProvider:' in tint
-assert 'alpha:66.0/255.0' in tint and 'alpha:77.0/255.0' in tint
-assert '_cardGaussianLayer = NPGCreateCardGaussianLayer();' in tint
-assert npg.count('NPGCreateCardGaussianLayer();') == 1
-assert 'insertSublayer:_cardGaussianLayer below:_cardTintView.layer' in tint
-assert '_cardGaussianLayer.frame = materialBounds;' in npg and '_cardTintView.frame = materialBounds;' in npg
-assert 'UIVisualEffectView' not in setup and 'UIBlurEffect' not in setup
-assert '} else {\n        [self npg_setupButtonMaterial];' in setup
-button = npg.split('- (void)npg_setupButtonMaterial {', 1)[1].split('- (void)setGlassCornerRadius:', 1)[0]
-assert '[[UIVisualEffectView alloc] initWithEffect:nil]' in button
-assert '[self initWithFrame:frame notificationCard:NO]' in npg
-prefs_update = npg.split('- (void)npg_updateBlurStyle {', 1)[1]
-assert prefs_update.index('if (self.isNotificationCard) return;') < prefs_update.index('UIBlurEffect *effect')
-assert 'notificationCard:' not in actions
-
-assert 'THIRD_PARTY_NOTICES.md' in (root / 'README.md').read_text()
-assert 'initWithFrame:overlayFrame notificationCard:YES' in src
-assert 'if (creatingOverlay) [overlay layoutIfNeeded];' in src
-assert 'NPGMaterialSetHidden' in src and 'insertSubview:overlay aboveSubview:material' in src
-assert 'NPGApplyOverlayPresentation(material, overlay);' in src
-assert 'material.window && overlay.window == material.window' in src
-assert 'overlay.hidden = YES;' in src and 'material.hidden = NO;' in src
 
 assert 'preferenceloader' in control
 root_plist = plistlib.loads((root / 'Prefs/Root.plist').read_bytes())
@@ -223,7 +174,6 @@ layout_entry = plistlib.loads((root / 'layout/Library/PreferenceLoader/Preferenc
 assert layout_entry == entry
 info = plistlib.loads((root / 'Prefs/Info.plist').read_bytes())
 assert info['CFBundleExecutable'] == 'NotificationPlatterGlassPrefs'
-assert info['CFBundleShortVersionString'] == '0.1.6' and info['CFBundleVersion'] == '0.1.6'
 assert 'ARCHS ?= arm64e' in makefile and 'roothide' in (root / '.github/workflows/build.yml').read_text()
 assert 'Author: Ning' in control and 'Maintainer: Ning' in control
 print('blur selector, RootHide package, and source checks passed')
