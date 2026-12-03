@@ -24,11 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run scoped source checks
-        run: |
-          set -euo pipefail
-          python3 check_source.py
-          c++ -std=c++17 -Wall -Wextra -Werror tests/scratch_lease.cpp -o "$RUNNER_TEMP/npg-scratch-lease"
-          "$RUNNER_TEMP/npg-scratch-lease"
+        run: python3 check_source.py
       - name: Install RootHide toolchain and SDK
         env:
           GH_READ_TOKEN: ${{ github.token }}
@@ -46,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           make clean
-          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} PACKAGE_VERSION=0.1.6-3
+          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} PACKAGE_VERSION=0.1.6-4
           mkdir -p packages/${{ matrix.package_dir }}
           for deb in packages/*.deb; do cp "$deb" packages/${{ matrix.package_dir }}/; done
           rm -f packages/*.deb
@@ -56,33 +52,33 @@ jobs:
           pkg="$(find packages/${{ matrix.package_dir }} -maxdepth 1 -type f -name '*.deb' | head -n 1)"
           test -n "$pkg"
           dpkg-deb -f "$pkg" Package Version Architecture Depends
-          test "$(dpkg-deb -f "$pkg" Version)" = '0.1.6-3'
+          test "$(dpkg-deb -f "$pkg" Version)" = '0.1.6-4'
           test "$(dpkg-deb -f "$pkg" Architecture)" = "${{ matrix.deb_arch }}"
-          if dpkg-deb -f "$pkg" Depends | grep -q 'com\.hang\.liquiddock'; then
+          if [[ "$(dpkg-deb -f "$pkg" Depends)" == *com.hang.liquiddock* ]]; then
             echo "ERROR: unexpected com.hang.liquiddock dependency"
             exit 1
           fi
           listing="$(dpkg-deb -c "$pkg")"
           echo "$listing"
-          for expected in NotificationPlatterGlass.dylib NotificationPlatterGlass.plist NPGBackboardd.dylib NPGBackboardd.plist NotificationPlatterGlassPrefs; do
-            echo "$listing" | grep -q "$expected" || { echo "ERROR: missing $expected"; exit 1; }
+          for expected in NotificationPlatterGlass.dylib NotificationPlatterGlass.plist NotificationPlatterGlassPrefs; do
+            grep -Fq "$expected" <<< "$listing" || { echo "ERROR: missing $expected"; exit 1; }
           done
-          if echo "$listing" | grep -q 'HangLiquidDock'; then
-            echo "ERROR: unexpected HangLiquidDock artifact in package"
+          if grep -iqE 'backboardd|HangLiquidDock|NPGLiquidBackdrop' <<< "$listing"; then
+            echo "ERROR: unexpected backdrop renderer in tint-only package"
             exit 1
           fi
           tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
           dpkg-deb -x "$pkg" "$tmp"
-          for bin in NotificationPlatterGlass.dylib NPGBackboardd.dylib NotificationPlatterGlassPrefs; do
+          for bin in NotificationPlatterGlass.dylib NotificationPlatterGlassPrefs; do
             path="$(find "$tmp" -type f -name "$bin" | head -n 1)"
             test -n "$path"
             echo "=== $path ==="
-            lipo -archs "$path"
+            test "$(lipo -archs "$path")" = '${{ matrix.arch }}'
             otool -hv "$path"
           done
-          rm -rf "$tmp"
       - uses: actions/upload-artifact@v4
         with:
-          name: notification-platter-glass-0.1.6-fix-${{ matrix.package_dir }}-${{ matrix.arch }}
+          name: notification-platter-glass-0.1.6-nosample-${{ matrix.package_dir }}-${{ matrix.arch }}
           path: packages/${{ matrix.package_dir }}/*.deb
           if-no-files-found: error

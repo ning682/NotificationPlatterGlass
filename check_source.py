@@ -79,8 +79,8 @@ assert '0.50 + thickness' in npg
 assert 'CGFloat nx = 0, ny = dy < 0 ? -1 : 1' in npg
 assert 'NPGFixedEdgeImage' not in npg and 'CAShapeLayer' not in npg
 assert 'BOOL fixed = nextStyle == 20' in npg
-assert '_dynamicBlurView.hidden = liquidReady || self.blurStyleIndex == 20' in npg
-assert '_fixedMaterialView.hidden = liquidReady || self.blurStyleIndex != 20' in npg
+assert '_dynamicBlurView.hidden = self.blurStyleIndex == 20' in npg
+assert '_fixedMaterialView.hidden = self.blurStyleIndex != 20' in npg
 assert 'material.hidden = YES' in src
 assert '固定' in (root / 'Prefs/Root.plist').read_text()
 assert 'Regular（固定）' in (root / 'README.md').read_text()
@@ -149,56 +149,40 @@ assert 'options:\n          - both\n          - arm64e\n          - arm64' in wo
 assert '"scheme":"rootless"' in workflow and '"scheme":"roothide"' in workflow
 assert 'runs-on: macos-15-intel' in workflow
 assert 'com.hang.liquiddock' not in control
-assert 'SUBPROJECTS += NPGBackboardd' in makefile and 'aggregate.mk' in makefile
-assert 'NPGLiquidBackdropView.m' in makefile
-assert not list((root / 'layout').rglob('*HangLiquidDock*'))
+assert 'INSTALL_TARGET_PROCESSES = SpringBoard\n' in makefile
+assert 'SUBPROJECTS' not in makefile and 'aggregate.mk' not in makefile
+assert 'PACKAGE_VERSION=0.1.6-4' in workflow and 'notification-platter-glass-0.1.6-nosample-' in workflow
+assert 'backboardd|HangLiquidDock|NPGLiquidBackdrop' in workflow
+assert '\n  push:' not in workflow and '\n  workflow_dispatch:' in workflow
+for path in ('NPGBackboardd', 'NPGLiquidBackdropView.m', 'NPGLiquidBackdropView.h'):
+    assert not (root / path).exists(), path
+assert not any(any(needle in p.name.lower() for needle in ('backboardd', 'hangliquiddock', 'liquidbackdrop'))
+               for p in (root / 'layout').rglob('*'))
 
-protocol = (root / 'Shared/NPGGlassProtocol.h').read_text()
-assert 'com.ning.notificationplatterglass.liquidglass.notification' in protocol
-assert 'com.ning.notificationplatterglass.liquidglass/ParametersReloaded' in protocol
-
-liquid_adapter = (root / 'NPGLiquidBackdropView.m').read_text()
-assert '#import "Shared/NPGGlassProtocol.h"' in liquid_adapter
-assert 'NPG_GLASS_NOTIFICATION_FILTER' in liquid_adapter
-assert 'notify_register_dispatch' in liquid_adapter and 'notify_get_state' in liquid_adapter
-assert 'self.instanceGroupName' in liquid_adapter and 'atomic_fetch_add' in liquid_adapter
-assert 'self.backdropConfigured' in liquid_adapter and 'self.layer.filters = @[filter];' in liquid_adapter
-assert '@NO forKey:@"ignoresScreenClip"' in liquid_adapter
-assert '.r%ld' not in liquid_adapter
-assert 'com.hang.liquiddock' not in liquid_adapter
-host_registry = (root / 'Shared/LGHostRegistry.h').read_text()
-assert '0.0f, 120.0f, 0.0f, 1.00f' in host_registry and '#FFFFFF42' in host_registry
-
-bb_makefile = (root / 'NPGBackboardd/Makefile').read_text()
-assert 'TWEAK_NAME = NPGBackboardd' in bb_makefile and 'NPGSymbolResolver.mm' in bb_makefile
-bb_plist = plistlib.loads((root / 'NPGBackboardd/NPGBackboardd.plist').read_bytes())
-assert bb_plist['Filter']['Executables'] == ['backboardd']
-bb_src = (root / 'NPGBackboardd/Tweak.mm').read_text()
-assert 'NPG_GLASS_ROOT_FILTER' in bb_src and 'NPG_GLASS_PARAMETERS_RELOADED' in bb_src
-assert 'MTLCommandBufferStatusCompleted' in bb_src and 'lgMarkRenderedAndNotify' in bb_src
-assert 'mix(float3(luma), blurred, 1.45)' in bb_src
-render_pass = bb_src.split('static void ourCustomRender13(', 1)[1].split('// cloned descriptors', 1)[0]
-assert 'LGUniforms lu = lgFrameUniforms' in render_pass and 'g_uniformsBuf' not in bb_src
-assert 'lgAcquireScratchTexture(destTex, owner, newOwner)' in render_pass
-assert 'copyFromTexture:destTex' in render_pass and 'setFragmentTexture:scratch.texture atIndex:0' in render_pass
-assert 'origTex' not in render_pass and 'MTLLoadActionDontCare' not in render_pass
-assert 'afterStop.surface != destination.surface || afterStop.texture != destination.texture' in render_pass
-assert 'lgFinishScratchEncoding(scratch, owner, newOwner)' in render_pass
-assert 'if (newOwner) lgFinishScratchEncoding(scratch, owner, true);' in render_pass
-assert render_pass.index('g_origGaussR13(self, filter, layer') < render_pass.index('lgReadDestination(ctx)')
-assert 'lu.bezelWidth = lu.refractionScale = lu.dispersionStrength = 0.0f;' in render_pass
-assert 'return float4(outRGB * centerSample.a, centerSample.a);' in bb_src
-assert 'g_hostStateLock' in bb_src and '#import "../Shared/NPGScratchLease.h"' in bb_src
-assert 'PACKAGE_VERSION=0.1.6-3' in workflow and 'tests/scratch_lease.cpp' in workflow
-assert 'g_hostParams[4]' not in bb_src
-assert 'dylv.liquidglass' not in bb_src and 'dylv.liquidass' not in bb_src
+# Card chrome is shared with buttons, but the card body must never create a
+# backdrop view, even briefly during initialization or a preference reload.
+for forbidden in ('NPGLiquidBackdropView', 'CABackdropLayer', 'CAFilter',
+                  'standaloneLiquidGlass', 'liquidGlassReady', 'isLiquidGlassReady'):
+    assert all(forbidden not in text for text in (src, npg, header, makefile)), forbidden
+setup = npg.split('- (void)npg_setup {', 1)[1].split('- (void)npg_setupButtonMaterial {', 1)[0]
+tint = setup.split('if (self.isNotificationCard) {', 1)[1].split('} else {', 1)[0]
+assert '_platter.backgroundColor = [UIColor colorWithDynamicProvider:' in tint
+assert 'alpha:66.0/255.0' in tint and 'alpha:77.0/255.0' in tint
+assert 'UIVisualEffectView' not in setup and 'UIBlurEffect' not in setup
+assert '} else {\n        [self npg_setupButtonMaterial];' in setup
+button = npg.split('- (void)npg_setupButtonMaterial {', 1)[1].split('- (void)setGlassCornerRadius:', 1)[0]
+assert '[[UIVisualEffectView alloc] initWithEffect:nil]' in button
+assert '[self initWithFrame:frame notificationCard:NO]' in npg
+prefs_update = npg.split('- (void)npg_updateBlurStyle {', 1)[1]
+assert prefs_update.index('if (self.isNotificationCard) return;') < prefs_update.index('UIBlurEffect *effect')
+assert 'notificationCard:' not in actions
 
 assert 'THIRD_PARTY_NOTICES.md' in (root / 'README.md').read_text()
-assert 'overlay.standaloneLiquidGlass = YES;' in src
-assert '[overlay layoutIfNeeded];' in src
+assert 'initWithFrame:overlayFrame notificationCard:YES' in src
+assert 'if (creatingOverlay) [overlay layoutIfNeeded];' in src
 assert 'NPGMaterialSetHidden' in src and 'insertSubview:overlay aboveSubview:material' in src
 assert 'NPGApplyOverlayPresentation(material, overlay);' in src
-assert 'if (overlay.isLiquidGlassReady)' in src
+assert 'material.window && overlay.window == material.window' in src
 assert 'overlay.hidden = YES;' in src and 'material.hidden = NO;' in src
 
 assert 'preferenceloader' in control

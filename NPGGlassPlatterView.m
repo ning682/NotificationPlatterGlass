@@ -1,5 +1,4 @@
 #import "NPGGlassPlatterView.h"
-#import "NPGLiquidBackdropView.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -9,9 +8,9 @@
 #import <string.h>
 
 @interface NPGGlassPlatterView ()
+@property(nonatomic, readonly, getter=isNotificationCard) BOOL notificationCard;
 @property(nonatomic,strong) UIView *platter;
 @property(nonatomic,strong) UIVisualEffectView *dynamicBlurView;
-@property(nonatomic,strong) NPGLiquidBackdropView *liquidBackdropView;
 @property(nonatomic,strong) UIView *overlapOcclusionView;
 @property(nonatomic,strong) UIImageView *fixedMaterialView;
 @property(nonatomic,strong) UIView *blurOpacityMaskView;
@@ -25,6 +24,7 @@
 @property(nonatomic) CGFloat shadowBrightness;
 @property(nonatomic) CGFloat shadowThickness;
 - (void)npg_setup;
+- (void)npg_setupButtonMaterial;
 - (void)npg_updateBlurStyle;
 - (void)npg_updateSurfaceVisibility;
 - (void)npg_updateFixedMaterialAppearance;
@@ -271,41 +271,19 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 }
 
 @implementation NPGGlassPlatterView
-@synthesize standaloneLiquidGlass = _standaloneLiquidGlass;
-
-- (BOOL)isLiquidGlassReady {
-    return self.standaloneLiquidGlass
-        ? (self.liquidBackdropView.isFilterAttached && self.liquidBackdropView.isFilterRendered)
-        : self.liquidBackdropView.isFilterAttached;
-}
-
-- (BOOL)isLiquidGlassRendered { return self.liquidBackdropView.isFilterRendered; }
-
-- (void)setStandaloneLiquidGlass:(BOOL)value {
-    if (_standaloneLiquidGlass == value) return;
-    _standaloneLiquidGlass = value;
-    self.liquidBackdropView.filterEnabled = value;
-    [self npg_updateSurfaceVisibility];
-}
-
-- (void)setLiquidGlassReadyHandler:(void (^)(void))handler {
-    _liquidGlassReadyHandler = [handler copy];
-    __weak typeof(self) weakSelf = self;
-    self.liquidBackdropView.filterReadyHandler = ^{
-        NPGGlassPlatterView *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        [strongSelf npg_updateSurfaceVisibility];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (strongSelf.liquidGlassReadyHandler) strongSelf.liquidGlassReadyHandler();
-        });
-    };
-}
 
 + (NSArray<NSNumber *> *)darkGlow { return @[@53,@38,@25,@10,@8,@7,@6,@5,@4,@4,@3,@3,@2,@2,@2,@1,@1]; }
 + (NSArray<NSNumber *> *)lightGlow { return @[@43,@30,@17,@6,@4,@3,@2,@2,@1,@1]; }
 
 - (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) [self npg_setup];
+    return [self initWithFrame:frame notificationCard:NO];
+}
+
+- (instancetype)initWithFrame:(CGRect)frame notificationCard:(BOOL)notificationCard {
+    if ((self = [super initWithFrame:frame])) {
+        _notificationCard = notificationCard;
+        [self npg_setup];
+    }
     return self;
 }
 
@@ -313,9 +291,6 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     self.backgroundColor = UIColor.clearColor;
     self.opaque = NO;
     self.userInteractionEnabled = NO;
-    self.blurStyleIndex = NPGReadBlurStyle();
-    self.blurIntensity = NPGReadBlurIntensity();
-    self.blurOpacity = NPGReadBlurOpacity();
     self.edgeBrightness = NPGReadEdgeValue(kNPGEdgeBrightnessKey, 100.0);
     self.edgeThickness = NPGReadEdgeValue(kNPGEdgeThicknessKey, 50.0);
     self.shadowBrightness = self.edgeBrightness;
@@ -323,6 +298,38 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     _platter = [UIView new];
     _platter.userInteractionEnabled = NO;
     _platter.clipsToBounds = YES;
+    if (self.isNotificationCard) {
+        // Ordinary alpha compositing: no backdrop texture, filter, or snapshot.
+        _platter.opaque = NO;
+        _platter.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+            return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithRed:24.0/255.0 green:24.0/255.0 blue:28.0/255.0 alpha:77.0/255.0]
+                : [UIColor colorWithWhite:1.0 alpha:66.0/255.0];
+        }];
+    } else {
+        [self npg_setupButtonMaterial];
+    }
+    [self addSubview:_platter];
+    _shadowLayer = [CALayer layer];
+    _shadowLayer.actions = @{ @"bounds": [NSNull null], @"position": [NSNull null], @"contents": [NSNull null] };
+    [self.layer addSublayer:_shadowLayer];
+    _edgeShadeLayer = [CALayer layer];
+    _edgeGlowLayer = [CALayer layer];
+    NSDictionary *actions = @{ @"bounds": [NSNull null], @"position": [NSNull null], @"contents": [NSNull null] };
+    _edgeShadeLayer.actions = actions; _edgeGlowLayer.actions = actions;
+    [_edgeGlowLayer setCompositingFilter:@"plusL"];
+    [self.layer addSublayer:_edgeShadeLayer];
+    [self.layer addSublayer:_edgeGlowLayer];
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
+        NPGPreferencesDidChange, kNPGPreferencesChanged, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    [self npg_updateBlurStyle];
+    [self npg_updateEdgeAppearance];
+}
+
+- (void)npg_setupButtonMaterial {
+    self.blurStyleIndex = NPGReadBlurStyle();
+    self.blurIntensity = NPGReadBlurIntensity();
+    self.blurOpacity = NPGReadBlurOpacity();
     _dynamicBlurView = [[UIVisualEffectView alloc] initWithEffect:nil];
     _dynamicBlurView.userInteractionEnabled = NO;
     _dynamicBlurView.clipsToBounds = YES;
@@ -330,9 +337,6 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     _blurOpacityMaskView.backgroundColor = UIColor.whiteColor;
     _dynamicBlurView.maskView = _blurOpacityMaskView;
     [_platter addSubview:_dynamicBlurView];
-    _liquidBackdropView = [[NPGLiquidBackdropView alloc] initWithFrame:CGRectZero];
-    _liquidBackdropView.hidden = YES;
-    [_platter insertSubview:_liquidBackdropView belowSubview:_dynamicBlurView];
     _overlapOcclusionView = [UIView new];
     _overlapOcclusionView.userInteractionEnabled = NO;
     _overlapOcclusionView.backgroundColor = [UIColor colorWithWhite:0.72 alpha:0.78];
@@ -351,21 +355,6 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     _fixedMaterialView.hidden = YES;
     [_platter addSubview:_fixedMaterialView];
     _overlapOcclusionView.hidden = YES;
-    [self addSubview:_platter];
-    _shadowLayer = [CALayer layer];
-    _shadowLayer.actions = @{ @"bounds": [NSNull null], @"position": [NSNull null], @"contents": [NSNull null] };
-    [self.layer addSublayer:_shadowLayer];
-    _edgeShadeLayer = [CALayer layer];
-    _edgeGlowLayer = [CALayer layer];
-    NSDictionary *actions = @{ @"bounds": [NSNull null], @"position": [NSNull null], @"contents": [NSNull null] };
-    _edgeShadeLayer.actions = actions; _edgeGlowLayer.actions = actions;
-    [_edgeGlowLayer setCompositingFilter:@"plusL"];
-    [self.layer addSublayer:_edgeShadeLayer];
-    [self.layer addSublayer:_edgeGlowLayer];
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
-        NPGPreferencesDidChange, kNPGPreferencesChanged, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    [self npg_updateBlurStyle];
-    [self npg_updateEdgeAppearance];
 }
 
 - (void)setGlassCornerRadius:(CGFloat)glassCornerRadius {
@@ -387,24 +376,21 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     CGFloat radius = self.glassCornerRadius > 0 ? self.glassCornerRadius : MIN(CGRectGetWidth(body), CGRectGetHeight(body)) / 2.0;
     if (fabs(_platter.layer.cornerRadius - radius) > 0.001) _platter.layer.cornerRadius = radius;
     if (![_platter.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _platter.layer.cornerCurve = kCACornerCurveContinuous;
-    CGRect materialBounds = _platter.bounds;
-    if (!CGRectEqualToRect(_dynamicBlurView.frame, materialBounds)) _dynamicBlurView.frame = materialBounds;
-    if (fabs(_dynamicBlurView.layer.cornerRadius - radius) > 0.001) _dynamicBlurView.layer.cornerRadius = radius;
-    if (!CGRectEqualToRect(_liquidBackdropView.frame, materialBounds)) _liquidBackdropView.frame = materialBounds;
-    BOOL radiusChanged = fabs(_liquidBackdropView.layer.cornerRadius - radius) > 0.001;
-    if (radiusChanged) _liquidBackdropView.layer.cornerRadius = radius;
-    if (self.standaloneLiquidGlass && (radiusChanged || !_liquidBackdropView.isFilterAttached))
-        [_liquidBackdropView applyLiquidFilter];
-    if (!CGRectEqualToRect(_overlapOcclusionView.frame, materialBounds)) _overlapOcclusionView.frame = materialBounds;
-    if (fabs(_overlapOcclusionView.layer.cornerRadius - radius) > 0.001) _overlapOcclusionView.layer.cornerRadius = radius;
-    if (![_overlapOcclusionView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _overlapOcclusionView.layer.cornerCurve = kCACornerCurveContinuous;
-    if (![_dynamicBlurView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _dynamicBlurView.layer.cornerCurve = kCACornerCurveContinuous;
-    if (!CGRectEqualToRect(_fixedMaterialView.frame, materialBounds)) _fixedMaterialView.frame = materialBounds;
-    if (fabs(_fixedMaterialView.layer.cornerRadius - radius) > 0.001) _fixedMaterialView.layer.cornerRadius = radius;
-    if (![_fixedMaterialView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _fixedMaterialView.layer.cornerCurve = kCACornerCurveContinuous;
-    if (!CGRectEqualToRect(_blurOpacityMaskView.frame, _dynamicBlurView.bounds))
-        _blurOpacityMaskView.frame = _dynamicBlurView.bounds;
-    [self npg_applyBlurOpacity];
+    if (!self.isNotificationCard) {
+        CGRect materialBounds = _platter.bounds;
+        if (!CGRectEqualToRect(_dynamicBlurView.frame, materialBounds)) _dynamicBlurView.frame = materialBounds;
+        if (fabs(_dynamicBlurView.layer.cornerRadius - radius) > 0.001) _dynamicBlurView.layer.cornerRadius = radius;
+        if (!CGRectEqualToRect(_overlapOcclusionView.frame, materialBounds)) _overlapOcclusionView.frame = materialBounds;
+        if (fabs(_overlapOcclusionView.layer.cornerRadius - radius) > 0.001) _overlapOcclusionView.layer.cornerRadius = radius;
+        if (![_overlapOcclusionView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _overlapOcclusionView.layer.cornerCurve = kCACornerCurveContinuous;
+        if (![_dynamicBlurView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _dynamicBlurView.layer.cornerCurve = kCACornerCurveContinuous;
+        if (!CGRectEqualToRect(_fixedMaterialView.frame, materialBounds)) _fixedMaterialView.frame = materialBounds;
+        if (fabs(_fixedMaterialView.layer.cornerRadius - radius) > 0.001) _fixedMaterialView.layer.cornerRadius = radius;
+        if (![_fixedMaterialView.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _fixedMaterialView.layer.cornerCurve = kCACornerCurveContinuous;
+        if (!CGRectEqualToRect(_blurOpacityMaskView.frame, _dynamicBlurView.bounds))
+            _blurOpacityMaskView.frame = _dynamicBlurView.bounds;
+        [self npg_applyBlurOpacity];
+    }
     [self npg_updateEdges];
     [self npg_updateShadow];
     [CATransaction commit];
@@ -413,26 +399,17 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     [super traitCollectionDidChange:previous];
     if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previous]) {
-        [self npg_applyBlurOpacity];
         [self npg_updateEdgeAppearance];
-        if (self.blurStyleIndex == 20) [self npg_updateFixedMaterialAppearance];
+        if (!self.isNotificationCard) {
+            [self npg_applyBlurOpacity];
+            if (self.blurStyleIndex == 20) [self npg_updateFixedMaterialAppearance];
+        }
     }
 }
 
 - (void)npg_updateSurfaceVisibility {
-    if (self.standaloneLiquidGlass) {
-        BOOL liquidReady = self.isLiquidGlassReady;
-        BOOL liquidProbing = self.liquidBackdropView.isFilterAttached && !liquidReady;
-        _liquidBackdropView.hidden = !(liquidReady || liquidProbing);
-        _dynamicBlurView.hidden = YES;
-        _fixedMaterialView.hidden = YES;
-        _overlapOcclusionView.hidden = YES;
-        return;
-    }
-    BOOL liquidReady = self.isLiquidGlassReady;
-    _liquidBackdropView.hidden = !liquidReady;
-    _dynamicBlurView.hidden = liquidReady || self.blurStyleIndex == 20;
-    _fixedMaterialView.hidden = liquidReady || self.blurStyleIndex != 20;
+    _dynamicBlurView.hidden = self.blurStyleIndex == 20;
+    _fixedMaterialView.hidden = self.blurStyleIndex != 20;
     _overlapOcclusionView.hidden = YES;
 }
 
@@ -454,6 +431,10 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 }
 
 - (void)npg_updateBlurStyle {
+    self.edgeBrightness = NPGReadEdgeValue(kNPGEdgeBrightnessKey, 100.0);
+    self.edgeThickness = NPGReadEdgeValue(kNPGEdgeThicknessKey, 50.0);
+    if (self.isNotificationCard) return;
+
     NSInteger nextStyle = NPGReadBlurStyle();
     CGFloat nextIntensity = NPGReadBlurIntensity();
     BOOL changedStyle = nextStyle != self.blurStyleIndex;
@@ -461,8 +442,6 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     self.blurStyleIndex = nextStyle;
     self.blurIntensity = nextIntensity;
     self.blurOpacity = NPGReadBlurOpacity();
-    self.edgeBrightness = NPGReadEdgeValue(kNPGEdgeBrightnessKey, 100.0);
-    self.edgeThickness = NPGReadEdgeValue(kNPGEdgeThicknessKey, 50.0);
     BOOL fixed = nextStyle == 20;
     [self npg_updateSurfaceVisibility];
     if (fixed) {
@@ -493,6 +472,7 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 
 - (void)setBlurIntensity:(CGFloat)blurIntensity {
     _blurIntensity = fmin(fmax(blurIntensity, 0.0), 1.0);
+    if (self.isNotificationCard) return;
     if (self.blurStyleIndex == 20) [self npg_updateFixedMaterialAppearance];
     else if (self.blurAnimator) self.blurAnimator.fractionComplete = _blurIntensity;
 }
