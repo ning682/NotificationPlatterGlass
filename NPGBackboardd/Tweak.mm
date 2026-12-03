@@ -379,6 +379,8 @@ static const char *kForceHookPath =
 static id<MTLLibrary>              g_shaderLibrary = nil;
 static id<MTLBuffer>               g_uniformsBuf  = nil;
 static std::unordered_map<NSUInteger, id<MTLRenderPipelineState>> *g_renderPipelines = nullptr;
+static NSMutableArray<id<MTLTexture>> *g_scratchTextures = nil;
+static os_unfair_lock              g_scratchLock = OS_UNFAIR_LOCK_INIT;
 static id<MTLTexture>              g_clockMaskTexture = nil;
 static NSData                     *g_clockMaskData = nil;
 static uint32_t                    g_clockMaskWidth = 0;
@@ -425,6 +427,7 @@ __attribute__((destructor))
 static void liquidGlassShutdown(void) {
     g_shaderLibrary = nil;
     g_uniformsBuf  = nil;
+    g_scratchTextures = nil;
     g_clockMaskTexture = nil;
     g_clockMaskData = nil;
     if (g_clockSharedMaskMapping != MAP_FAILED) {
@@ -602,7 +605,8 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     if (u.refractionScale <= 0.001 && u.bezelWidth <= 0.001 &&
         !isCoverSheet && !isKeyboard && u.useGlyphMask < 0.5) {
         float2 texel = 1.0 / max(u.resolution, float2(1.0));
-        float3 acc = src.sample(s, captureUV).rgb * 0.22;
+        float4 centerSample = src.sample(s, captureUV);
+        float3 acc = centerSample.rgb * 0.22;
         float wsum = 0.22;
         constexpr float kPi2 = 6.28318530718;
         for (int i = 0; i < 8; i++) {
@@ -627,7 +631,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         float luma = dot(blurred, float3(0.2126, 0.7152, 0.0722));
         float3 vibrant = clamp(mix(float3(luma), blurred, 1.45), 0.0, 1.0);
         float3 outRGB = mix(vibrant, u.tintColor.rgb, u.tintColor.a);
-        return float4(outRGB, 1.0);
+        return float4(outRGB, centerSample.a);
     }
     float2 capturePx = localUV * u.resolution;
     float2 px = capturePx;
@@ -993,6 +997,40 @@ renderPipelineForFormat(__unsafe_unretained id<MTLDevice> device, MTLPixelFormat
     }
     os_unfair_lock_unlock(&g_pipelineLock);
     return pipeline;
+}
+
+static id<MTLTexture>
+lgScratchTextureForDestination(__unsafe_unretained id<MTLDevice> device,
+                               __unsafe_unretained id<MTLTexture> destTex) {
+    if (!device || !destTex) return nil;
+    NSUInteger dw = destTex.width;
+    NSUInteger dh = destTex.height;
+    MTLPixelFormat fmt = destTex.pixelFormat;
+    if (dw == 0 || dh == 0) return nil;
+
+    os_unfair_lock_lock(&g_scratchLock);
+    if (!g_scratchTextures) g_scratchTextures = [NSMutableArray arrayWithCapacity:8];
+    for (id<MTLTexture> cached in g_scratchTextures) {
+        if (cached.device == device && cached.width == dw &&
+            cached.height == dh && cached.pixelFormat == fmt) {
+            os_unfair_lock_unlock(&g_scratchLock);
+            return cached;
+        }
+    }
+    MTLTextureDescriptor *desc =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                           width:dw
+                                                          height:dh
+                                                       mipmapped:NO];
+    desc.storageMode = MTLStorageModePrivate;
+    desc.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
+    if (tex) {
+        if (g_scratchTextures.count >= 8) [g_scratchTextures removeObjectAtIndex:0];
+        [g_scratchTextures addObject:tex];
+    }
+    os_unfair_lock_unlock(&g_scratchLock);
+    return tex;
 }
 
 static bool lgEnsureClockSharedMaskMapping(void) {
@@ -1576,7 +1614,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     bool compatibleDimensions =
         destTex &&
         destTex.width > 0 && destTex.height > 0 &&
-        destTex.width <= w + 64 && destTex.height <= h + 64;
+        destTex.width <= 4096 && destTex.height <= 4096;
     if (!cmdBuf || !destTex || destTex.device != device ||
         !compatibleDimensions ||
         !(destTex.usage & MTLTextureUsageRenderTarget)) {
@@ -1618,7 +1656,30 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         return;
     }
 
+    // Blit QuartzCore's exact, pixel-aligned destTex (populated by g_origGaussR13)
+    // into a 1:1 scratch texture so the fragment shader never samples an oversized
+    // or offset raw backdrop surface.
     id<MTLTexture> glassSourceTexture = origTex;
+    id<MTLTexture> scratchTex = lgScratchTextureForDestination(device, destTex);
+    if (scratchTex) {
+        id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+        if (blit) {
+            [blit copyFromTexture:destTex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(destTex.width, destTex.height, 1)
+                        toTexture:scratchTex
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit endEncoding];
+            glassSourceTexture = scratchTex;
+            lu.resolution = simd_make_float2((float)destTex.width, (float)destTex.height);
+            lu.outputResolution = lu.resolution;
+            lu.wallpaperResolution = lu.resolution;
+        }
+    }
 
     id<MTLRenderPipelineState> renderPipeline =
         renderPipelineForFormat(device, destTex.pixelFormat);
