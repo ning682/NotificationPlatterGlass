@@ -21,8 +21,8 @@ typedef struct {
 } LGHostDefinition;
 
 #define LG_HOST_REGISTRY(X) \
-    X(Default,      NPG_GLASS_ROOT_FILTER,         "Root",         0.24f, 0.0f, 120.0f, 0.0f, 1.00f, 18.0f, 0.0f, 0.0f, "#FFFFFF2E", "#1A1A1E38") \
-    X(Notification, NPG_GLASS_NOTIFICATION_FILTER, "Notification", 0.24f, 0.0f, 120.0f, 0.0f, 1.00f, 18.0f, 0.0f, 0.0f, "#FFFFFF2E", "#1A1A1E38")
+    X(Default,      NPG_GLASS_ROOT_FILTER,         "Root",         0.24f, 0.0f, 120.0f, 0.0f, 1.00f, 18.0f, 0.0f, 0.0f, "#FFFFFF42", "#18181C4D") \
+    X(Notification, NPG_GLASS_NOTIFICATION_FILTER, "Notification", 0.24f, 0.0f, 120.0f, 0.0f, 1.00f, 18.0f, 0.0f, 0.0f, "#FFFFFF42", "#18181C4D")
 
 enum LGHostIdentifier {
 #define LG_HOST_ENUM(identifier, ...) LGHostIdentifier##identifier,

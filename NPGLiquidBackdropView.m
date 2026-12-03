@@ -10,8 +10,7 @@ static NSString *const kNPGFilterBase = @NPG_GLASS_NOTIFICATION_FILTER;
 static NSString *const kNPGGroupName = @NPG_GLASS_GROUP_NAME;
 static NSString *const kNPGGroupNamespace = @NPG_GLASS_GROUP_NAMESPACE;
 static CFStringRef const kNPGParametersReloaded = CFSTR(NPG_GLASS_PARAMETERS_RELOADED);
-static const CGFloat kNPGBackdropBlurRadius = 18.0;
-static const CGFloat kNPGBackdropSaturation = 1.65;
+static const CGFloat kNPGBackdropCaptureScale = 0.50;
 static _Atomic uint32_t sNPGBackdropInstanceCounter = 0;
 
 @interface NPGLiquidBackdropView ()
@@ -20,6 +19,7 @@ static _Atomic uint32_t sNPGBackdropInstanceCounter = 0;
 @property(nonatomic, copy) void (^filterReadyHandler)(void);
 @property(nonatomic, copy) NSString *instanceGroupName;
 @property(nonatomic, copy) NSString *appliedFilterType;
+@property(nonatomic) BOOL backdropConfigured;
 @property(nonatomic) NSUInteger retryGeneration;
 @property(nonatomic) NSUInteger retryCount;
 @property(nonatomic) BOOL retryScheduled;
@@ -89,6 +89,7 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
 }
 
 - (void)configureBackdrop {
+    if (self.backdropConfigured) return;
     Class cls = NSClassFromString(@"CABackdropLayer");
     if (!cls || ![self.layer isKindOfClass:cls]) return;
     @try {
@@ -97,22 +98,15 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
         [self.layer setValue:self.instanceGroupName forKey:@"groupName"];
         [self.layer setValue:kNPGGroupNamespace forKey:@"groupNamespace"];
         [self.layer setValue:@YES forKey:@"ignoresScreenClip"];
-        CGFloat area = MAX(1.0, self.bounds.size.width * self.bounds.size.height);
-        CGFloat scale = MIN(0.75, MAX(0.35, sqrt(12000.0 / area)));
-        [self.layer setValue:@(scale) forKey:@"scale"];
+        [self.layer setValue:@(kNPGBackdropCaptureScale) forKey:@"scale"];
+        [self.layer setValue:@1.0 forKey:@"zoom"];
+        self.backdropConfigured = YES;
     } @catch (__unused NSException *exception) {}
 }
 
 - (NSString *)effectiveFilterType {
-    CGFloat shortest = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds));
-    CGFloat radius = self.layer.cornerRadius;
-    CGFloat ratio = shortest > 0.0 ? fmin(fmax(radius / shortest, 0.0), 0.5) : 0.0;
-    NSInteger step = (NSInteger)llround(ratio * 32.0);
-    if (step < 0) step = 0;
-    if (step > 16) step = 16;
-    NSString *base = [kNPGFilterBase stringByAppendingFormat:@".r%ld", (long)step];
     return self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
-        ? [base stringByAppendingString:@".dark"] : base;
+        ? [kNPGFilterBase stringByAppendingString:@".dark"] : kNPGFilterBase;
 }
 
 - (void)scheduleBoundedRetry {
@@ -237,6 +231,18 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
     NPGRegisterReloadView(self);
     [self configureBackdrop];
     NSString *type = [self effectiveFilterType];
+
+    NSString *existingType = nil;
+    @try {
+        NSArray *filters = self.layer.filters;
+        if (filters.count == 1) existingType = [filters.firstObject valueForKey:@"type"];
+    } @catch (__unused NSException *exception) {}
+    if ([existingType isEqualToString:type] && [self.appliedFilterType isEqualToString:type]) {
+        self.filterAttached = YES;
+        [self observeRenderedForFilterType:type];
+        return;
+    }
+
     Class filterCls = NSClassFromString(@"CAFilter");
     SEL factory = NSSelectorFromString(@"filterWithType:");
     id filter = (filterCls && [filterCls respondsToSelector:factory])
@@ -252,39 +258,11 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
         return;
     }
 
-    NSString *existingType = nil;
-    @try {
-        NSArray *filters = self.layer.filters;
-        if (filters.count > 0) existingType = [filters.lastObject valueForKey:@"type"];
-    } @catch (__unused NSException *exception) {}
-    if ([existingType isEqualToString:type] && [self.appliedFilterType isEqualToString:type]) {
-        self.filterAttached = YES;
-        [self observeRenderedForFilterType:type];
-        return;
-    }
     BOOL wasRendered = self.filterRendered;
     self.filterRendered = NO;
     [self observeRenderedForFilterType:type];
-    NSMutableArray *filterChain = [NSMutableArray arrayWithCapacity:3];
-    id blurFilter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(filterCls, factory, @"gaussianBlur");
-    if (blurFilter) {
-        @try {
-            [blurFilter setValue:@(kNPGBackdropBlurRadius) forKey:@"inputRadius"];
-            [blurFilter setValue:@YES forKey:@"inputNormalizeEdges"];
-            [filterChain addObject:blurFilter];
-        } @catch (__unused NSException *exception) {}
-    }
-    id satFilter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(filterCls, factory, @"colorSaturate");
-    if (satFilter) {
-        @try {
-            [satFilter setValue:@(kNPGBackdropSaturation) forKey:@"inputAmount"];
-            [filterChain addObject:satFilter];
-        } @catch (__unused NSException *exception) {}
-    }
-    [filterChain addObject:filter];
     @try {
-        [self.layer setValue:@1.0 forKey:@"zoom"];
-        self.layer.filters = filterChain;
+        self.layer.filters = @[filter];
     } @catch (__unused NSException *exception) {
         [self cancelRenderedObserver];
         self.filterAttached = NO;
@@ -303,7 +281,7 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (self.isFilterEnabled) [self applyLiquidFilter];
+    if (self.isFilterEnabled && !self.isFilterAttached) [self applyLiquidFilter];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {

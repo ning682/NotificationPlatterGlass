@@ -599,6 +599,36 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     bool isCoverSheet = u.useGlyphMask < -0.5;
     bool isKeyboard = u.useGlyphMask > 0.0 && u.useGlyphMask < 0.5;
     float2 captureUV = localUV;
+    if (u.refractionScale <= 0.001 && u.bezelWidth <= 0.001 &&
+        !isCoverSheet && !isKeyboard && u.useGlyphMask < 0.5) {
+        float2 texel = 1.0 / max(u.resolution, float2(1.0));
+        float3 acc = src.sample(s, captureUV).rgb * 0.22;
+        float wsum = 0.22;
+        constexpr float kPi2 = 6.28318530718;
+        for (int i = 0; i < 8; i++) {
+            float a = kPi2 * (float(i) / 8.0);
+            float2 off = float2(cos(a), sin(a)) * 2.5 * texel;
+            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)).rgb * 0.14;
+            wsum += 0.14;
+        }
+        for (int i = 0; i < 12; i++) {
+            float a = kPi2 * ((float(i) + 0.5) / 12.0);
+            float2 off = float2(cos(a), sin(a)) * 5.5 * texel;
+            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)).rgb * 0.09;
+            wsum += 0.09;
+        }
+        for (int i = 0; i < 12; i++) {
+            float a = kPi2 * (float(i) / 12.0);
+            float2 off = float2(cos(a), sin(a)) * 9.0 * texel;
+            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)).rgb * 0.05;
+            wsum += 0.05;
+        }
+        float3 blurred = acc / wsum;
+        float luma = dot(blurred, float3(0.2126, 0.7152, 0.0722));
+        float3 vibrant = clamp(mix(float3(luma), blurred, 1.45), 0.0, 1.0);
+        float3 outRGB = mix(vibrant, u.tintColor.rgb, u.tintColor.a);
+        return float4(outRGB, 1.0);
+    }
     float2 capturePx = localUV * u.resolution;
     float2 px = capturePx;
     float fw = u.resolution.x, fh = u.resolution.y;
