@@ -2,7 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 
-static const CGFloat kNPGBaseBlurRadius = 6.0;
+static const CGFloat kNPGBaseBlurRadius = 15.0;
 static const CGFloat kNPGBaseSaturation = 0.0;
 static const CGFloat kNPGBackdropScale = 0.50;
 

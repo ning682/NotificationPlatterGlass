@@ -2,6 +2,7 @@
 
 Standalone native `CABackdropLayer` frosted glass notification cards for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. No refraction, `backboardd` hooks, or dependency on `com.hang.liquiddock`.
 
+- Current `main` (not yet packaged): change only the notification card blur radius to `15.0`.
 - 0.1.56: notification card blur radius `6.0`, saturation `0.0` (desaturated backdrop), and tint opacity `12%` light / `10%` dark. Card rim glow stays at `2.50×`; action-button glow, shadow and capture scale are unchanged.
 
 ## Previous versions

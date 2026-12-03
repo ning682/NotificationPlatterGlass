@@ -163,7 +163,7 @@ assert 'self.backdropConfigured' in liquid_adapter
 assert 'self.filterAttached = YES;' in liquid_adapter and 'self.filterRendered = YES;' in liquid_adapter
 assert 'com.hang.liquiddock' not in liquid_adapter
 assert 'dylv.liquidglass' not in liquid_adapter
-for setting in ('kNPGBaseBlurRadius = 6.0;', 'kNPGBaseSaturation = 0.0;',
+for setting in ('kNPGBaseBlurRadius = 15.0;', 'kNPGBaseSaturation = 0.0;',
                 'colorWithWhite:1.0 alpha:0.12',
                 'colorWithRed:0.10 green:0.10 blue:0.12 alpha:0.10'):
     assert setting in liquid_adapter, setting
