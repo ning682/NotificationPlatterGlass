@@ -2,6 +2,7 @@
 
 Standalone native `CABackdropLayer` frosted glass notification cards for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. Zero `backboardd` hooks, zero refraction distortion, and zero dependency on `com.hang.liquiddock`.
 
+- Current `main` (not yet built): notification card blur radius is `12.0` and saturation is `1.0` (no extra saturation). Tint, rim and shadow are unchanged.
 - 0.1.53 native `CABackdropLayer` architecture: remove `NPGBackboardd` entirely (eliminating the custom QuartzCore/Metal render-target hook that caused wallpaper misalignment, distortion, and scroll flicker) and use QuartzCore's native `CABackdropLayer` (`windowServerAware = YES`, `scale = 0.50`, `gaussianBlur` radius 15 with `inputNormalizeEdges = YES`, `colorSaturate` 1.65) plus a light/dark translucent glass tint (`#FFFFFF` 22% / `#1A1A1F` 28%) and NPG's existing 2.00× bright rim. Keeps `MTMaterialView -setHidden:` lock and in-place subview reordering.
 
 - 0.1.52 wallpaper alignment & anti-flicker fix: blit QuartzCore's exact pixel-aligned `destTex` (populated by `g_origGaussR13`) into a 1:1 private GPU scratch texture before running the 3-ring frosted Metal pass so cards never sample an oversized/offset raw backdrop surface (eliminates wallpaper misalignment/distortion); hook `MTMaterialView -setHidden:` to prevent system scroll/stack passes from flashing native material back on, and reorder overlays in-place with `insertSubview:aboveSubview:` instead of detaching `CABackdropLayer`.

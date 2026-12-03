@@ -2,8 +2,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 
-static const CGFloat kNPGBaseBlurRadius = 15.0;
-static const CGFloat kNPGBaseSaturation = 1.65;
+static const CGFloat kNPGBaseBlurRadius = 12.0;
+static const CGFloat kNPGBaseSaturation = 1.0;
 static const CGFloat kNPGBackdropScale = 0.50;
 
 @interface NPGLiquidBackdropView ()
