@@ -1,4 +1,6 @@
-# NotificationPlatterGlass 0.1.44
+# NotificationPlatterGlass 0.2
+
+Stable rollback baseline: 0.2 is a version-only update of 0.1.44-2 (`c95f276`). Both dark rim bands and the dark-mode rear-card fix are unchanged.
 
 Notification-card glass for iOS 17.2.1, packaged for arm64 rootless and arm64e RootHide.
 
