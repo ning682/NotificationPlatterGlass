@@ -1,7 +1,8 @@
 #import <UIKit/UIKit.h>
 
-/// NPG-owned CA backdrop surface. The matching Metal filter is installed by
-/// NPGBackboardd; readiness is reported only after its first completed render.
+/// Native CABackdropLayer frosted glass surface for notification cards.
+/// Uses QuartzCore's built-in gaussianBlur + colorSaturate with zero custom
+/// backboardd hooks and zero refraction distortion.
 @interface NPGLiquidBackdropView : UIView
 @property(nonatomic, readonly, getter=isFilterAttached) BOOL filterAttached;
 @property(nonatomic, readonly, getter=isFilterRendered) BOOL filterRendered;

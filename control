@@ -1,8 +1,8 @@
 Package: com.ning.notificationplatterglass
 Name: 通知卡片玻璃
-Version: 0.1.52
+Version: 0.1.53
 Architecture: iphoneos-arm
-Description: 独立 CA/Metal 液态通知卡片玻璃，内置 SpringBoard 前端与 backboardd 渲染后端，不依赖 Liquid Dock。
+Description: 独立原生 CABackdropLayer 磨砂透色通知卡片玻璃（无折射、无 backboardd 钩子、不依赖 Liquid Dock）。
 Maintainer: Ning
 Author: Ning
 Section: Tweaks

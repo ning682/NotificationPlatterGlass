@@ -1,6 +1,8 @@
-# NotificationPlatterGlass 0.1.52
+# NotificationPlatterGlass 0.1.53
 
-Standalone CA/Metal liquid-glass notification card renderer for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. Does not require `com.hang.liquiddock`.
+Standalone native `CABackdropLayer` frosted glass notification cards for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. Zero `backboardd` hooks, zero refraction distortion, and zero dependency on `com.hang.liquiddock`.
+
+- 0.1.53 native `CABackdropLayer` architecture: remove `NPGBackboardd` entirely (eliminating the custom QuartzCore/Metal render-target hook that caused wallpaper misalignment, distortion, and scroll flicker) and use QuartzCore's native `CABackdropLayer` (`windowServerAware = YES`, `scale = 0.50`, `gaussianBlur` radius 15 with `inputNormalizeEdges = YES`, `colorSaturate` 1.65) plus a light/dark translucent glass tint (`#FFFFFF` 22% / `#1A1A1F` 28%) and NPG's existing 2.00× bright rim. Keeps `MTMaterialView -setHidden:` lock and in-place subview reordering.
 
 - 0.1.52 wallpaper alignment & anti-flicker fix: blit QuartzCore's exact pixel-aligned `destTex` (populated by `g_origGaussR13`) into a 1:1 private GPU scratch texture before running the 3-ring frosted Metal pass so cards never sample an oversized/offset raw backdrop surface (eliminates wallpaper misalignment/distortion); hook `MTMaterialView -setHidden:` to prevent system scroll/stack passes from flashing native material back on, and reorder overlays in-place with `insertSubview:aboveSubview:` instead of detaching `CABackdropLayer`.
 - 0.1.51 scroll-edge & cell-entry anti-flicker fix: disable `ignoresScreenClip` on `CABackdropLayer` and allow screen-clipped `destTex` in `NPGBackboardd` so cards crossing the top/bottom screen edge never skip the Metal frosted pass; trigger synchronous layout before presentation in `Tweak.xm` so newly entering/recycled cards resolve readiness on frame 0 without a 1-frame native-material flash.

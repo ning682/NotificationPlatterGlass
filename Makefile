@@ -3,7 +3,7 @@ ARCHS ?= arm64e
 TARGET = iphone:clang:16.5:16.0
 export ARCHS TARGET
 THEOS_LAYOUT_DIR = layout
-INSTALL_TARGET_PROCESSES = SpringBoard backboardd
+INSTALL_TARGET_PROCESSES = SpringBoard
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = NotificationPlatterGlass
@@ -20,8 +20,5 @@ NotificationPlatterGlassPrefs_PRIVATE_FRAMEWORKS = Preferences
 NotificationPlatterGlassPrefs_INSTALL_PATH = /Library/PreferenceBundles
 NotificationPlatterGlassPrefs_RESOURCE_FILES = Prefs/Info.plist Prefs/Root.plist
 
-SUBPROJECTS += NPGBackboardd
-
 include $(THEOS_MAKE_PATH)/tweak.mk
 include $(THEOS_MAKE_PATH)/bundle.mk
-include $(THEOS_MAKE_PATH)/aggregate.mk

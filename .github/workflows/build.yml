@@ -59,16 +59,16 @@ jobs:
           fi
           listing="$(dpkg-deb -c "$pkg")"
           echo "$listing"
-          for expected in NotificationPlatterGlass.dylib NotificationPlatterGlass.plist NPGBackboardd.dylib NPGBackboardd.plist NotificationPlatterGlassPrefs; do
+          for expected in NotificationPlatterGlass.dylib NotificationPlatterGlass.plist NotificationPlatterGlassPrefs; do
             echo "$listing" | grep -q "$expected" || { echo "ERROR: missing $expected"; exit 1; }
           done
-          if echo "$listing" | grep -q 'HangLiquidDock'; then
-            echo "ERROR: unexpected HangLiquidDock artifact in package"
+          if echo "$listing" | grep -qE 'HangLiquidDock|NPGBackboardd'; then
+            echo "ERROR: unexpected backboardd/LiquidDock artifact in package"
             exit 1
           fi
           tmp="$(mktemp -d)"
           dpkg-deb -x "$pkg" "$tmp"
-          for bin in NotificationPlatterGlass.dylib NPGBackboardd.dylib NotificationPlatterGlassPrefs; do
+          for bin in NotificationPlatterGlass.dylib NotificationPlatterGlassPrefs; do
             path="$(find "$tmp" -type f -name "$bin" | head -n 1)"
             test -n "$path"
             echo "=== $path ==="
@@ -78,6 +78,6 @@ jobs:
           rm -rf "$tmp"
       - uses: actions/upload-artifact@v4
         with:
-          name: notification-platter-glass-0.1.52-${{ matrix.package_dir }}-${{ matrix.arch }}
+          name: notification-platter-glass-0.1.53-${{ matrix.package_dir }}-${{ matrix.arch }}
           path: packages/${{ matrix.package_dir }}/*.deb
           if-no-files-found: error
