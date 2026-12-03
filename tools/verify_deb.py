@@ -18,6 +18,7 @@ def run(*args):
     return subprocess.check_output(args, text=True).strip()
 
 fields = run("dpkg-deb", "-f", str(package), "Package", "Version", "Architecture").splitlines()
+fields = [line.split(": ", 1)[-1] for line in fields]
 assert fields == ["com.ning.notificationplatterglass", version, expected_control_arch], fields
 with tempfile.TemporaryDirectory(prefix="npg-deb-check-") as temp:
     root = Path(temp) / "root"
