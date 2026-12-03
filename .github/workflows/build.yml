@@ -22,8 +22,12 @@ jobs:
       matrix: ${{ fromJSON(inputs.architecture == 'both' && '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless"},{"arch":"arm64e","scheme":"roothide","package_dir":"roothide"}]}' || inputs.architecture == 'arm64e' && '{"include":[{"arch":"arm64e","scheme":"roothide","package_dir":"roothide"}]}' || '{"include":[{"arch":"arm64","scheme":"rootless","package_dir":"rootless"}]}') }}
     steps:
       - uses: actions/checkout@v4
-      - name: Run scoped source checks
-        run: python3 check_source.py
+      - name: Run scoped source and stack geometry checks
+        run: |
+          set -euo pipefail
+          python3 check_source.py
+          cc -std=c11 -Wall -Wextra -Werror tests/stack_geometry.c -lm -o "$RUNNER_TEMP/npg-stack-geometry"
+          "$RUNNER_TEMP/npg-stack-geometry"
       - name: Install RootHide toolchain and SDK
         env:
           GH_READ_TOKEN: ${{ github.token }}
@@ -41,12 +45,17 @@ jobs:
         run: |
           set -euo pipefail
           make clean
-          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }}
+          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} PACKAGE_VERSION=0.1.44-2
+          set -- packages/*.deb
+          test "$#" -eq 1 && test -f "$1"
+          dpkg-deb -f "$1" Package Version Architecture
+          test "$(dpkg-deb -f "$1" Package)" = 'com.ning.notificationplatterglass'
+          test "$(dpkg-deb -f "$1" Version)" = '0.1.44-2'
+          test "$(dpkg-deb -f "$1" Architecture)" = 'iphoneos-${{ matrix.arch }}'
           mkdir -p packages/${{ matrix.package_dir }}
-          for deb in packages/*.deb; do cp "$deb" packages/${{ matrix.package_dir }}/; done
-          rm -f packages/*.deb
+          mv "$1" packages/${{ matrix.package_dir }}/
       - uses: actions/upload-artifact@v4
         with:
-          name: notification-platter-glass-0.1.44-${{ matrix.package_dir }}-${{ matrix.arch }}
+          name: notification-platter-glass-0.1.44-stack-${{ matrix.package_dir }}-${{ matrix.arch }}
           path: packages/${{ matrix.package_dir }}/*.deb
           if-no-files-found: error
