@@ -231,6 +231,10 @@ static void NPGUpdateMaterial(UIView *material) {
     objc_setAssociatedObject(material, NPGMaterialValidatedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!CGRectEqualToRect(overlay.frame, overlayFrame)) overlay.frame = overlayFrame;
     if (fabs(overlay.glassCornerRadius - radius) > 0.01) overlay.glassCornerRadius = radius;
+    if (overlay.standaloneLiquidGlass && !overlay.isLiquidGlassReady && !CGRectIsEmpty(overlayFrame)) {
+        [overlay setNeedsLayout];
+        [overlay layoutIfNeeded];
+    }
     NPGApplyOverlayPresentation(material, overlay);
     objc_setAssociatedObject(material, NPGInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }

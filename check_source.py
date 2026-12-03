@@ -27,7 +27,7 @@ assert 'CGFloat maskAlpha = self.blurOpacity;' in npg
 assert '_dynamicBlurView.alpha = 1.0' in npg
 assert 'blurOpacity * 0.50' not in npg and '50% of BlurOpacityPercent' not in (root / 'README.md').read_text()
 assert '[platterHost convertRect:platterHost.bounds toView:parent]' in src
-assert 'Version: 0.1.50' in control
+assert 'Version: 0.1.51' in control
 assert 'blurOpacity' in header and 'npg_applyBlurOpacity' in npg
 assert 'NPGReadGlassOpacity' not in npg and 'GlassOpacityPercent' not in npg
 assert 'glassOpacity' not in header and 'opacityMaskView' not in npg
@@ -112,7 +112,7 @@ assert 'if (liveActivity || banner) return view.superview == platter;' in src
 assert 'PLPlatterView' in src and 'MTMaterialLayer' in src and 'platters' in src
 assert 'UIAlertController' not in src and 'NCBadgedIconView' not in src
 assert filter_data['Filter']['Bundles'] == ['com.apple.springboard']
-assert 'Version: 0.1.50' in control and 'Architecture: iphoneos-arm' in control
+assert 'Version: 0.1.51' in control and 'Architecture: iphoneos-arm' in control
 
 # Button integration is separate from the existing card-material route.
 actions = (root / 'NPGActionGlass.m').read_text()
@@ -144,7 +144,7 @@ assert 'glass.userInteractionEnabled = NO' in actions and 'glass.accessibilityEl
 assert 'layer.mask == state.transparentMask' in actions and 'layer.mask = state.originalMask' in actions
 assert 'if (*original) return;' in actions and 'method_getNumberOfArguments(method) != 2' in actions
 workflow = (root / '.github/workflows/build.yml').read_text()
-assert 'notification-platter-glass-0.1.50-' in workflow
+assert 'notification-platter-glass-0.1.51-' in workflow
 assert 'options:\n          - both\n          - arm64e\n          - arm64' in workflow
 assert '"scheme":"rootless"' in workflow and '"scheme":"roothide"' in workflow
 assert 'runs-on: macos-15-intel' in workflow
@@ -163,6 +163,7 @@ assert 'NPG_GLASS_NOTIFICATION_FILTER' in liquid_adapter
 assert 'notify_register_dispatch' in liquid_adapter and 'notify_get_state' in liquid_adapter
 assert 'self.instanceGroupName' in liquid_adapter and 'atomic_fetch_add' in liquid_adapter
 assert 'self.backdropConfigured' in liquid_adapter and 'self.layer.filters = @[filter];' in liquid_adapter
+assert '@NO forKey:@"ignoresScreenClip"' in liquid_adapter
 assert '.r%ld' not in liquid_adapter
 assert 'com.hang.liquiddock' not in liquid_adapter
 host_registry = (root / 'Shared/LGHostRegistry.h').read_text()
@@ -181,6 +182,7 @@ assert 'dylv.liquidglass' not in bb_src and 'dylv.liquidass' not in bb_src
 
 assert 'THIRD_PARTY_NOTICES.md' in (root / 'README.md').read_text()
 assert 'overlay.standaloneLiquidGlass = YES;' in src
+assert '[overlay layoutIfNeeded];' in src
 assert 'NPGApplyOverlayPresentation(material, overlay);' in src
 assert 'if (overlay.isLiquidGlassReady)' in src
 assert 'overlay.hidden = YES;' in src and 'material.hidden = NO;' in src
@@ -211,7 +213,7 @@ layout_entry = plistlib.loads((root / 'layout/Library/PreferenceLoader/Preferenc
 assert layout_entry == entry
 info = plistlib.loads((root / 'Prefs/Info.plist').read_bytes())
 assert info['CFBundleExecutable'] == 'NotificationPlatterGlassPrefs'
-assert info['CFBundleShortVersionString'] == '0.1.50' and info['CFBundleVersion'] == '0.1.50'
+assert info['CFBundleShortVersionString'] == '0.1.51' and info['CFBundleVersion'] == '0.1.51'
 assert 'ARCHS ?= arm64e' in makefile and 'roothide' in (root / '.github/workflows/build.yml').read_text()
 assert 'Author: Ning' in control and 'Maintainer: Ning' in control
 print('blur selector, RootHide package, and source checks passed')

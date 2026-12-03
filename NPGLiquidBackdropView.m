@@ -97,7 +97,7 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
         [self.layer setValue:@NO forKey:@"windowServerAware"];
         [self.layer setValue:self.instanceGroupName forKey:@"groupName"];
         [self.layer setValue:kNPGGroupNamespace forKey:@"groupNamespace"];
-        [self.layer setValue:@YES forKey:@"ignoresScreenClip"];
+        [self.layer setValue:@NO forKey:@"ignoresScreenClip"];
         [self.layer setValue:@(kNPGBackdropCaptureScale) forKey:@"scale"];
         [self.layer setValue:@1.0 forKey:@"zoom"];
         self.backdropConfigured = YES;

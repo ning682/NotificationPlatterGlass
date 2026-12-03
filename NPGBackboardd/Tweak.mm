@@ -1573,15 +1573,10 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     __unsafe_unretained id<MTLTexture> destTex =
         rawDestTex ? (__bridge id<MTLTexture>)rawDestTex : nil;
 
-    auto compatibleDimension = [](uint64_t destination, uint64_t source) {
-        return destination >= source
-            ? destination - source <= 64
-            : source - destination <= 8;
-    };
     bool compatibleDimensions =
         destTex &&
-        compatibleDimension(destTex.width, w) &&
-        compatibleDimension(destTex.height, h);
+        destTex.width > 0 && destTex.height > 0 &&
+        destTex.width <= w + 64 && destTex.height <= h + 64;
     if (!cmdBuf || !destTex || destTex.device != device ||
         !compatibleDimensions ||
         !(destTex.usage & MTLTextureUsageRenderTarget)) {
