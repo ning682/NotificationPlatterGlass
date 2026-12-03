@@ -4,16 +4,21 @@
 #import <objc/message.h>
 #import <notify.h>
 #import <math.h>
+#import <stdatomic.h>
 
 static NSString *const kNPGFilterBase = @NPG_GLASS_NOTIFICATION_FILTER;
 static NSString *const kNPGGroupName = @NPG_GLASS_GROUP_NAME;
 static NSString *const kNPGGroupNamespace = @NPG_GLASS_GROUP_NAMESPACE;
 static CFStringRef const kNPGParametersReloaded = CFSTR(NPG_GLASS_PARAMETERS_RELOADED);
+static const CGFloat kNPGBackdropBlurRadius = 18.0;
+static const CGFloat kNPGBackdropSaturation = 1.65;
+static _Atomic uint32_t sNPGBackdropInstanceCounter = 0;
 
 @interface NPGLiquidBackdropView ()
 @property(nonatomic, readwrite, getter=isFilterAttached) BOOL filterAttached;
 @property(nonatomic, readwrite, getter=isFilterRendered) BOOL filterRendered;
 @property(nonatomic, copy) void (^filterReadyHandler)(void);
+@property(nonatomic, copy) NSString *instanceGroupName;
 @property(nonatomic, copy) NSString *appliedFilterType;
 @property(nonatomic) NSUInteger retryGeneration;
 @property(nonatomic) NSUInteger retryCount;
@@ -71,6 +76,8 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
         self.userInteractionEnabled = NO;
         self.clipsToBounds = YES;
         self.layer.cornerCurve = kCACornerCurveContinuous;
+        uint32_t instanceId = atomic_fetch_add(&sNPGBackdropInstanceCounter, 1) + 1;
+        _instanceGroupName = [NSString stringWithFormat:@"%@.%u", kNPGGroupName, instanceId];
         _renderedNotifyToken = NOTIFY_TOKEN_INVALID;
     }
     return self;
@@ -87,11 +94,11 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
     @try {
         [self.layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
         [self.layer setValue:@NO forKey:@"windowServerAware"];
-        [self.layer setValue:kNPGGroupName forKey:@"groupName"];
+        [self.layer setValue:self.instanceGroupName forKey:@"groupName"];
         [self.layer setValue:kNPGGroupNamespace forKey:@"groupNamespace"];
         [self.layer setValue:@YES forKey:@"ignoresScreenClip"];
         CGFloat area = MAX(1.0, self.bounds.size.width * self.bounds.size.height);
-        CGFloat scale = MIN(0.75, MAX(0.25, sqrt(8000.0 / area)));
+        CGFloat scale = MIN(0.75, MAX(0.35, sqrt(12000.0 / area)));
         [self.layer setValue:@(scale) forKey:@"scale"];
     } @catch (__unused NSException *exception) {}
 }
@@ -248,7 +255,7 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
     NSString *existingType = nil;
     @try {
         NSArray *filters = self.layer.filters;
-        if (filters.count == 1) existingType = [filters.firstObject valueForKey:@"type"];
+        if (filters.count > 0) existingType = [filters.lastObject valueForKey:@"type"];
     } @catch (__unused NSException *exception) {}
     if ([existingType isEqualToString:type] && [self.appliedFilterType isEqualToString:type]) {
         self.filterAttached = YES;
@@ -258,9 +265,26 @@ static void NPGRegisterReloadView(NPGLiquidBackdropView *view) {
     BOOL wasRendered = self.filterRendered;
     self.filterRendered = NO;
     [self observeRenderedForFilterType:type];
+    NSMutableArray *filterChain = [NSMutableArray arrayWithCapacity:3];
+    id blurFilter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(filterCls, factory, @"gaussianBlur");
+    if (blurFilter) {
+        @try {
+            [blurFilter setValue:@(kNPGBackdropBlurRadius) forKey:@"inputRadius"];
+            [blurFilter setValue:@YES forKey:@"inputNormalizeEdges"];
+            [filterChain addObject:blurFilter];
+        } @catch (__unused NSException *exception) {}
+    }
+    id satFilter = ((id (*)(Class, SEL, NSString *))objc_msgSend)(filterCls, factory, @"colorSaturate");
+    if (satFilter) {
+        @try {
+            [satFilter setValue:@(kNPGBackdropSaturation) forKey:@"inputAmount"];
+            [filterChain addObject:satFilter];
+        } @catch (__unused NSException *exception) {}
+    }
+    [filterChain addObject:filter];
     @try {
         [self.layer setValue:@1.0 forKey:@"zoom"];
-        self.layer.filters = @[filter];
+        self.layer.filters = filterChain;
     } @catch (__unused NSException *exception) {
         [self cancelRenderedObserver];
         self.filterAttached = NO;

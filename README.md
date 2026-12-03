@@ -1,6 +1,8 @@
-# NotificationPlatterGlass 0.1.48
+# NotificationPlatterGlass 0.1.49
 
 Standalone CA/Metal liquid-glass notification card renderer for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. Does not require `com.hang.liquiddock`.
+
+- 0.1.49 visual fix: assign a unique `groupName` per notification backdrop view to stop cross-card backdrop bleeding, disable strong edge-smearing refraction (`refractionScale = 0`, `bezelWidth = 0`), and add `gaussianBlur` (`inputRadius = 18`, `inputNormalizeEdges = YES`) + `colorSaturate` (`1.65`) + light/dark translucent glass tint (`#FFFFFF2E` / `#1A1A1E38`) for frosted wallpaper bleed-through with NPG's 2.00× rim.
 
 - NPG ships its own SpringBoard frontend (`NotificationPlatterGlass.dylib`) and backboardd Metal renderer (`NPGBackboardd.dylib`) using an isolated NPG filter/group/notification namespace (`com.ning.notificationplatterglass.liquidglass.*`).
 - Notification cards keep NPG's existing matching (short-look list cards, Live Activity/media cards, banners), platter geometry, corner radius, content z-order, rim/shadow layers, and swipe/action handling (`NPGActionGlass.m` remains unchanged).
