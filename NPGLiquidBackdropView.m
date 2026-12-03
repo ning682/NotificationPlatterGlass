@@ -2,8 +2,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 
-static const CGFloat kNPGBaseBlurRadius = 12.0;
-static const CGFloat kNPGBaseSaturation = 1.0;
+static const CGFloat kNPGBaseBlurRadius = 20.0;
+static const CGFloat kNPGBaseSaturation = 0.5;
 static const CGFloat kNPGBackdropScale = 0.50;
 
 @interface NPGLiquidBackdropView ()
@@ -47,8 +47,8 @@ static const CGFloat kNPGBackdropScale = 0.50;
 - (void)updateTintAppearance {
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     self.tintView.backgroundColor = dark
-        ? [UIColor colorWithRed:0.10 green:0.10 blue:0.12 alpha:0.28]
-        : [UIColor colorWithWhite:1.0 alpha:0.22];
+        ? [UIColor colorWithRed:0.10 green:0.10 blue:0.12 alpha:0.22]
+        : [UIColor colorWithWhite:1.0 alpha:0.18];
 }
 
 - (void)didMoveToWindow {
