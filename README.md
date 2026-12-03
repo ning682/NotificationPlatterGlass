@@ -1,11 +1,11 @@
-# NotificationPlatterGlass 0.1.56
+# NotificationPlatterGlass 0.1.57
 
 Standalone native `CABackdropLayer` frosted glass notification cards for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. No refraction, `backboardd` hooks, or dependency on `com.hang.liquiddock`.
 
-- Current `main` (not yet packaged): change only the notification card blur radius to `15.0`.
-- 0.1.56: notification card blur radius `6.0`, saturation `0.0` (desaturated backdrop), and tint opacity `12%` light / `10%` dark. Card rim glow stays at `2.50×`; action-button glow, shadow and capture scale are unchanged.
+- 0.1.57: change only the notification card blur radius from `6.0` to `15.0`. Saturation stays at `0.0`, tint opacity at `12%` light / `10%` dark, and card rim glow at `2.50×`.
 
 ## Previous versions
+- 0.1.56: notification card blur radius `6.0`, saturation `0.0` (desaturated backdrop), and tint opacity `12%` light / `10%` dark. Card rim glow stays at `2.50×`; action-button glow, shadow and capture scale are unchanged.
 - 0.1.55: notification card blur radius `20.0`, saturation `0.5`, tint opacity `18%` light / `22%` dark, and rim glow `2.50×`. Action-button glow stays at `2.00×`; shadow and capture scale are unchanged.
 - 0.1.54: notification card blur radius changes from `15.0` to `12.0` and saturation from `1.65` to `1.0` (no extra saturation). Tint, rim, shadow and capture scale are unchanged.
 - 0.1.53 native `CABackdropLayer` architecture: remove `NPGBackboardd` entirely (eliminating the custom QuartzCore/Metal render-target hook that caused wallpaper misalignment, distortion, and scroll flicker) and use QuartzCore's native `CABackdropLayer` (`windowServerAware = YES`, `scale = 0.50`, `gaussianBlur` radius 15 with `inputNormalizeEdges = YES`, `colorSaturate` 1.65) plus a light/dark translucent glass tint (`#FFFFFF` 22% / `#1A1A1F` 28%) and NPG's existing 2.00× bright rim. Keeps `MTMaterialView -setHidden:` lock and in-place subview reordering.
