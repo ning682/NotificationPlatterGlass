@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="npg-deb-check-") as temp:
     assert info["CFBundleShortVersionString"] == info["CFBundleVersion"] == version
     plistlib.loads(root_path.read_bytes())
     entry = plistlib.loads(entry_path.read_bytes())["entry"]
-    assert entry["bundle"] == prefs.name
+    assert entry["bundle"] == prefs.name.removesuffix(".bundle")
     assert entry["detail"] == "NPGRootListController" and entry["isController"] is True
     assert plistlib.loads(filter_plist.read_bytes())["Filter"]["Bundles"] == ["com.apple.springboard"]
 
