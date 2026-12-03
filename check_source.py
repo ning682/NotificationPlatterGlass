@@ -35,7 +35,7 @@ assert 'setValue:specifiers forKey:@"_specifiers"]' in prefs_controller
 assert '_specifiers' not in prefs_header
 assert '_OBJC_IVAR_$_PSListController._specifiers' not in prefs_controller
 assert 'OBJC_IVAR_$_PSListController._specifiers' in package_verifier
-assert 'lipo' in package_verifier and 'PreferenceBundles/NotificationPlatterGlassPrefs.bundle' in package_verifier
+assert 'def verify_macho(' in package_verifier and 'PreferenceBundles/NotificationPlatterGlassPrefs.bundle' in package_verifier
 assert 'blurOpacity' in header and 'npg_applyBlurOpacity' in npg
 assert 'NPGReadGlassOpacity' not in npg and 'GlassOpacityPercent' not in npg
 assert 'glassOpacity' not in header and 'opacityMaskView' not in npg
