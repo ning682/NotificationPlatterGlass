@@ -2,7 +2,7 @@ Package: com.ning.notificationplatterglass
 Name: 通知卡片玻璃
 Version: 0.1.6
 Architecture: iphoneos-arm
-Description: 通知卡片使用半透明底色与玻璃亮边，不采集、模糊或折射壁纸；不依赖 Liquid Dock。
+Description: 通知卡片使用单层系统高斯模糊、半透明底色与玻璃亮边，无折射，不依赖 Liquid Dock。
 Maintainer: Ning
 Author: Ning
 Section: Tweaks

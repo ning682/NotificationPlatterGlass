@@ -151,7 +151,7 @@ assert 'runs-on: macos-15-intel' in workflow
 assert 'com.hang.liquiddock' not in control
 assert 'INSTALL_TARGET_PROCESSES = SpringBoard\n' in makefile
 assert 'SUBPROJECTS' not in makefile and 'aggregate.mk' not in makefile
-assert 'PACKAGE_VERSION=0.1.6-4' in workflow and 'notification-platter-glass-0.1.6-nosample-' in workflow
+assert 'PACKAGE_VERSION=0.1.6-5' in workflow and 'notification-platter-glass-0.1.6-gaussian-' in workflow
 assert 'backboardd|HangLiquidDock|NPGLiquidBackdrop' in workflow
 assert '\n  push:' not in workflow and '\n  workflow_dispatch:' in workflow
 for path in ('NPGBackboardd', 'NPGLiquidBackdropView.m', 'NPGLiquidBackdropView.h'):
@@ -159,15 +159,27 @@ for path in ('NPGBackboardd', 'NPGLiquidBackdropView.m', 'NPGLiquidBackdropView.
 assert not any(any(needle in p.name.lower() for needle in ('backboardd', 'hangliquiddock', 'liquidbackdrop'))
                for p in (root / 'layout').rglob('*'))
 
-# Card chrome is shared with buttons, but the card body must never create a
-# backdrop view, even briefly during initialization or a preference reload.
-for forbidden in ('NPGLiquidBackdropView', 'CABackdropLayer', 'CAFilter',
-                  'standaloneLiquidGlass', 'liquidGlassReady', 'isLiquidGlassReady'):
-    assert all(forbidden not in text for text in (src, npg, header, makefile)), forbidden
+# Only the card helper installs the system Gaussian. The old custom renderer
+# and the button blur preferences are not part of that path.
+for forbidden in ('NPGLiquidBackdropView', 'standaloneLiquidGlass', 'liquidGlassReady',
+                  'isLiquidGlassReady', 'colorSaturate', 'Metal/Metal.h'):
+    assert all(forbidden not in text for text in (src, npg, actions, header, makefile)), forbidden
+assert npg.count('@"CABackdropLayer"') == npg.count('@"CAFilter"') == npg.count('@"gaussianBlur"') == 1
+assert 'kNPGCardGaussianRadius = 15.0;' in npg
+blur_factory = npg.split('static CALayer *NPGCreateCardGaussianLayer(void) {', 1)[1].split('static UIBlurEffectStyle', 1)[0]
+for expected in ('@"CABackdropLayer"', '@"CAFilter"', '@"gaussianBlur"',
+                 '@(kNPGCardGaussianRadius) forKey:@"inputRadius"',
+                 'backdrop.filters = @[gaussian];', 'return nil;'):
+    assert expected in blur_factory, expected
+assert not any(key in blur_factory for key in ('groupName', 'groupNamespace', 'zoom'))
 setup = npg.split('- (void)npg_setup {', 1)[1].split('- (void)npg_setupButtonMaterial {', 1)[0]
 tint = setup.split('if (self.isNotificationCard) {', 1)[1].split('} else {', 1)[0]
-assert '_platter.backgroundColor = [UIColor colorWithDynamicProvider:' in tint
+assert '_cardTintView.backgroundColor = [UIColor colorWithDynamicProvider:' in tint
 assert 'alpha:66.0/255.0' in tint and 'alpha:77.0/255.0' in tint
+assert '_cardGaussianLayer = NPGCreateCardGaussianLayer();' in tint
+assert npg.count('NPGCreateCardGaussianLayer();') == 1
+assert 'insertSublayer:_cardGaussianLayer below:_cardTintView.layer' in tint
+assert '_cardGaussianLayer.frame = materialBounds;' in npg and '_cardTintView.frame = materialBounds;' in npg
 assert 'UIVisualEffectView' not in setup and 'UIBlurEffect' not in setup
 assert '} else {\n        [self npg_setupButtonMaterial];' in setup
 button = npg.split('- (void)npg_setupButtonMaterial {', 1)[1].split('- (void)setGlassCornerRadius:', 1)[0]

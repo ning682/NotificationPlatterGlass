@@ -1,6 +1,7 @@
 #import "NPGGlassPlatterView.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <math.h>
 #import <stdlib.h>
 #import <limits.h>
@@ -10,6 +11,8 @@
 @interface NPGGlassPlatterView ()
 @property(nonatomic, readonly, getter=isNotificationCard) BOOL notificationCard;
 @property(nonatomic,strong) UIView *platter;
+@property(nonatomic,strong) CALayer *cardGaussianLayer;
+@property(nonatomic,strong) UIView *cardTintView;
 @property(nonatomic,strong) UIVisualEffectView *dynamicBlurView;
 @property(nonatomic,strong) UIView *overlapOcclusionView;
 @property(nonatomic,strong) UIImageView *fixedMaterialView;
@@ -51,6 +54,33 @@ static CFStringRef const kNPGBlurOpacityKey = CFSTR("BlurOpacityPercent");
 static CFStringRef const kNPGEdgeBrightnessKey = CFSTR("EdgeBrightnessPercent");
 static CFStringRef const kNPGEdgeThicknessKey = CFSTR("EdgeThicknessPercent");
 static CFStringRef const kNPGPreferencesChanged = CFSTR("com.ning.notificationplatterglass.preferences-changed");
+
+static const CGFloat kNPGCardGaussianRadius = 15.0;
+
+static CALayer *NPGCreateCardGaussianLayer(void) {
+    Class backdropClass = NSClassFromString(@"CABackdropLayer");
+    Class filterClass = NSClassFromString(@"CAFilter");
+    SEL factory = NSSelectorFromString(@"filterWithType:");
+    if (!backdropClass || !filterClass || ![filterClass respondsToSelector:factory]) return nil;
+
+    @try {
+        CALayer *backdrop = [backdropClass layer];
+        id gaussian = ((id (*)(Class, SEL, NSString *))objc_msgSend)(filterClass, factory, @"gaussianBlur");
+        if (!backdrop || !gaussian) return nil;
+        backdrop.opaque = NO;
+        [backdrop setValue:@NO forKey:@"layerUsesCoreImageFilters"];
+        [backdrop setValue:@YES forKey:@"windowServerAware"];
+        [backdrop setValue:@0.50 forKey:@"scale"];
+        [gaussian setValue:@(kNPGCardGaussianRadius) forKey:@"inputRadius"];
+        @try { [gaussian setValue:@YES forKey:@"inputNormalizeEdges"]; }
+        @catch (__unused NSException *exception) {}
+        backdrop.filters = @[gaussian];
+        return backdrop;
+    } @catch (__unused NSException *exception) {
+        // If the system filter cannot be installed, keep the ordinary tint.
+        return nil;
+    }
+}
 
 static UIBlurEffectStyle NPGBlurStyleForIndex(NSInteger index) {
     static const UIBlurEffectStyle styles[] = {
@@ -299,13 +329,19 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     _platter.userInteractionEnabled = NO;
     _platter.clipsToBounds = YES;
     if (self.isNotificationCard) {
-        // Ordinary alpha compositing: no backdrop texture, filter, or snapshot.
         _platter.opaque = NO;
-        _platter.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        _platter.backgroundColor = UIColor.clearColor;
+        _cardTintView = [UIView new];
+        _cardTintView.userInteractionEnabled = NO;
+        _cardTintView.opaque = NO;
+        _cardTintView.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
             return traits.userInterfaceStyle == UIUserInterfaceStyleDark
                 ? [UIColor colorWithRed:24.0/255.0 green:24.0/255.0 blue:28.0/255.0 alpha:77.0/255.0]
                 : [UIColor colorWithWhite:1.0 alpha:66.0/255.0];
         }];
+        [_platter addSubview:_cardTintView];
+        _cardGaussianLayer = NPGCreateCardGaussianLayer();
+        if (_cardGaussianLayer) [_platter.layer insertSublayer:_cardGaussianLayer below:_cardTintView.layer];
     } else {
         [self npg_setupButtonMaterial];
     }
@@ -376,8 +412,13 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     CGFloat radius = self.glassCornerRadius > 0 ? self.glassCornerRadius : MIN(CGRectGetWidth(body), CGRectGetHeight(body)) / 2.0;
     if (fabs(_platter.layer.cornerRadius - radius) > 0.001) _platter.layer.cornerRadius = radius;
     if (![_platter.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) _platter.layer.cornerCurve = kCACornerCurveContinuous;
-    if (!self.isNotificationCard) {
-        CGRect materialBounds = _platter.bounds;
+    CGRect materialBounds = _platter.bounds;
+    if (self.isNotificationCard) {
+        if (_cardGaussianLayer && !CGRectEqualToRect(_cardGaussianLayer.frame, materialBounds))
+            _cardGaussianLayer.frame = materialBounds;
+        if (!CGRectEqualToRect(_cardTintView.frame, materialBounds))
+            _cardTintView.frame = materialBounds;
+    } else {
         if (!CGRectEqualToRect(_dynamicBlurView.frame, materialBounds)) _dynamicBlurView.frame = materialBounds;
         if (fabs(_dynamicBlurView.layer.cornerRadius - radius) > 0.001) _dynamicBlurView.layer.cornerRadius = radius;
         if (!CGRectEqualToRect(_overlapOcclusionView.frame, materialBounds)) _overlapOcclusionView.frame = materialBounds;

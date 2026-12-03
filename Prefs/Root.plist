@@ -5,7 +5,7 @@
   <key>title</key><string>通知卡片玻璃</string>
   <key>items</key>
   <array>
-    <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>操作按钮模糊</string><key>footerText</key><string>仅影响操作按钮；通知卡片主体使用半透明底色，不采集或模糊背景。Regular（固定）的强度滑块调整纹理对比度。</string></dict>
+    <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>操作按钮模糊</string><key>footerText</key><string>仅影响操作按钮；通知卡片主体使用固定半径的系统高斯模糊和半透明底色。Regular（固定）的强度滑块调整纹理对比度。</string></dict>
     <dict>
       <key>cell</key><string>PSLinkListCell</string>
       <key>detail</key><string>PSListItemsController</string>

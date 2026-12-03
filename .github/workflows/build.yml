@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           make clean
-          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} PACKAGE_VERSION=0.1.6-4
+          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} PACKAGE_VERSION=0.1.6-5
           mkdir -p packages/${{ matrix.package_dir }}
           for deb in packages/*.deb; do cp "$deb" packages/${{ matrix.package_dir }}/; done
           rm -f packages/*.deb
@@ -52,7 +52,7 @@ jobs:
           pkg="$(find packages/${{ matrix.package_dir }} -maxdepth 1 -type f -name '*.deb' | head -n 1)"
           test -n "$pkg"
           dpkg-deb -f "$pkg" Package Version Architecture Depends
-          test "$(dpkg-deb -f "$pkg" Version)" = '0.1.6-4'
+          test "$(dpkg-deb -f "$pkg" Version)" = '0.1.6-5'
           test "$(dpkg-deb -f "$pkg" Architecture)" = "${{ matrix.deb_arch }}"
           if [[ "$(dpkg-deb -f "$pkg" Depends)" == *com.hang.liquiddock* ]]; then
             echo "ERROR: unexpected com.hang.liquiddock dependency"
@@ -64,7 +64,7 @@ jobs:
             grep -Fq "$expected" <<< "$listing" || { echo "ERROR: missing $expected"; exit 1; }
           done
           if grep -iqE 'backboardd|HangLiquidDock|NPGLiquidBackdrop' <<< "$listing"; then
-            echo "ERROR: unexpected backdrop renderer in tint-only package"
+            echo "ERROR: legacy backdrop renderer found in Gaussian package"
             exit 1
           fi
           tmp="$(mktemp -d)"
@@ -79,6 +79,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: notification-platter-glass-0.1.6-nosample-${{ matrix.package_dir }}-${{ matrix.arch }}
+          name: notification-platter-glass-0.1.6-gaussian-${{ matrix.package_dir }}-${{ matrix.arch }}
           path: packages/${{ matrix.package_dir }}/*.deb
           if-no-files-found: error

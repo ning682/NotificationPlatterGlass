@@ -7,6 +7,6 @@
 @property(nonatomic) CGFloat blurOpacity;
 @property(nonatomic) CGFloat edgeBrightness;
 @property(nonatomic) CGFloat edgeThickness;
-// Notification cards use a tint-only surface; the default initializer keeps the button material.
+// Notification cards use Gaussian blur plus tint; the default initializer keeps the button material.
 - (instancetype)initWithFrame:(CGRect)frame notificationCard:(BOOL)notificationCard;
 @end

@@ -2,10 +2,10 @@
 
 Notification card glass for iOS 16.x/17.x, with **arm64 rootless** and **arm64e RootHide** build targets. No Liquid Dock dependency.
 
-- Cards use a translucent UIKit fill (light `#FFFFFF42`, dark `#18181C4D`) with ordinary alpha compositing. The background shows through in its original position, without backdrop capture, live blur, color processing, refraction, or a wallpaper snapshot.
+- Cards use one system `gaussianBlur` filter (radius `15.0`) on a `CABackdropLayer` below the existing translucent UIKit fill (light `#FFFFFF42`, dark `#18181C4D`). The system blurs the backdrop; NPG does not copy or remap the background, adjust its saturation, or add refraction. If the system filter is unavailable, the tint stays visible on its own.
 - The existing 2.00× rim, shadow, rounded card sizing, content order, and swipe gestures are unchanged. The native material stays hidden only while the card's replacement is attached and valid.
-- The old backdrop renderer is not built or shipped. Blur controls, including `Regular（固定）`, continue to apply to operation buttons only. Rim controls still affect the cards and buttons as before.
-- The next package uses Debian revision `0.1.6-4`, distinct from the earlier Metal build (`0.1.6-3`). Appearance and scroll behavior still need on-device verification.
+- The old backboardd renderer is not built or shipped. Blur controls, including `Regular（固定）`, continue to apply to operation buttons only. Rim controls still affect the cards and buttons as before.
+- Debian revision `0.1.6-5` adds the single Gaussian layer to the tint-only `0.1.6-4` package. Appearance and scroll behavior still need on-device verification.
 
 ## Historical changes
 

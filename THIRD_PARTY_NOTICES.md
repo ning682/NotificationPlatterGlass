@@ -2,7 +2,7 @@
 
 ## Historical: LiquidAss Backboardd CA/Metal Renderer & Symbol Resolver
 
-The current tint-only package does not ship this renderer or symbol resolver. This notice documents the earlier releases that included them.
+The current package uses the system Gaussian filter and does not ship this renderer or symbol resolver. This notice documents the earlier releases that included them.
 
 - Upstream project: LiquidAss by winaviation-tweaks
 - Repository: https://github.com/winaviation-tweaks/liquidass
