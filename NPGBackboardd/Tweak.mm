@@ -5,6 +5,7 @@
 #import "../Shared/LGLensRectState.h"
 #import "NPGSymbolResolver.h"
 #import "../Shared/NPGGlassProtocol.h"
+#import "../Shared/NPGScratchLease.h"
 #import "../Shared/LGCoverSheetState.h"
 #include <stdio.h>
 #include <stdarg.h>
@@ -364,8 +365,6 @@ static std::unordered_set<std::string> g_renderedPostedNames;
 static os_unfair_lock g_customAtomsLock = OS_UNFAIR_LOCK_INIT;
 static bool lgShouldSignalRenderedForAtom(uint32_t atom, std::string *outName);
 static void lgMarkRenderedAndNotify(const std::string &notifyName);
-static std::unordered_set<uint32_t> g_loggedRenderAtoms;
-static os_unfair_lock g_loggedRenderAtomsLock = OS_UNFAIR_LOCK_INIT;
 
 static const bool kIsPACSlice =
 #if __has_feature(ptrauth_calls)
@@ -377,9 +376,21 @@ static const char *kForceHookPath =
     "/var/mobile/Library/Accessibility/npg_notificationplatterglass_force_hook";
 
 static id<MTLLibrary>              g_shaderLibrary = nil;
-static id<MTLBuffer>               g_uniformsBuf  = nil;
 static std::unordered_map<NSUInteger, id<MTLRenderPipelineState>> *g_renderPipelines = nullptr;
-static NSMutableArray<id<MTLTexture>> *g_scratchTextures = nil;
+@interface NPGScratchEntry : NSObject {
+@public
+    NPGScratchLease lease;
+}
+@property(nonatomic, strong) id<MTLTexture> texture;
+@property(nonatomic) NSUInteger bytes;
+@end
+@implementation NPGScratchEntry
+@end
+
+static NSMutableArray<NPGScratchEntry *> *g_scratchTextures = nil;
+static NSUInteger g_scratchBytes = 0;
+static constexpr NSUInteger kScratchLimit = 12;
+static constexpr NSUInteger kScratchByteBudget = 24 * 1024 * 1024;
 static os_unfair_lock              g_scratchLock = OS_UNFAIR_LOCK_INIT;
 static id<MTLTexture>              g_clockMaskTexture = nil;
 static NSData                     *g_clockMaskData = nil;
@@ -426,7 +437,6 @@ typedef struct {
 __attribute__((destructor))
 static void liquidGlassShutdown(void) {
     g_shaderLibrary = nil;
-    g_uniformsBuf  = nil;
     g_scratchTextures = nil;
     g_clockMaskTexture = nil;
     g_clockMaskData = nil;
@@ -606,32 +616,29 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         !isCoverSheet && !isKeyboard && u.useGlyphMask < 0.5) {
         float2 texel = 1.0 / max(u.resolution, float2(1.0));
         float4 centerSample = src.sample(s, captureUV);
-        float3 acc = centerSample.rgb * 0.22;
-        float wsum = 0.22;
+        if (centerSample.a <= 0.0) return float4(0.0);
+        float4 acc = centerSample * 0.22;
         constexpr float kPi2 = 6.28318530718;
         for (int i = 0; i < 8; i++) {
             float a = kPi2 * (float(i) / 8.0);
             float2 off = float2(cos(a), sin(a)) * 2.5 * texel;
-            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)).rgb * 0.14;
-            wsum += 0.14;
+            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)) * 0.14;
         }
         for (int i = 0; i < 12; i++) {
             float a = kPi2 * ((float(i) + 0.5) / 12.0);
             float2 off = float2(cos(a), sin(a)) * 5.5 * texel;
-            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)).rgb * 0.09;
-            wsum += 0.09;
+            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)) * 0.09;
         }
         for (int i = 0; i < 12; i++) {
             float a = kPi2 * (float(i) / 12.0);
             float2 off = float2(cos(a), sin(a)) * 9.0 * texel;
-            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)).rgb * 0.05;
-            wsum += 0.05;
+            acc += src.sample(s, clamp(captureUV + off, 0.0, 1.0)) * 0.05;
         }
-        float3 blurred = acc / wsum;
+        float3 blurred = acc.rgb / max(acc.a, 0.00001);
         float luma = dot(blurred, float3(0.2126, 0.7152, 0.0722));
         float3 vibrant = clamp(mix(float3(luma), blurred, 1.45), 0.0, 1.0);
         float3 outRGB = mix(vibrant, u.tintColor.rgb, u.tintColor.a);
-        return float4(outRGB, centerSample.a);
+        return float4(outRGB * centerSample.a, centerSample.a);
     }
     float2 capturePx = localUV * u.resolution;
     float2 px = capturePx;
@@ -936,11 +943,9 @@ fragment float4 liquidGlassFragment(
     constant Uniforms &u [[buffer(0)]])
 {
     uint2 dimensions(src.get_width(), src.get_height());
-    float2 sourcePosition =
-        in.position.xy - (u.outputResolution - u.resolution) * 0.5;
-    if (any(sourcePosition < float2(0.0)) ||
-        any(sourcePosition >= u.resolution)) return float4(0.0);
-    uint2 gid = min(uint2(sourcePosition), dimensions - 1);
+    // Only the exact-size destination snapshot may reach this pass.
+    uint2 gid = uint2(in.position.xy);
+    if (any(gid >= dimensions)) return float4(0.0);
     return liquidGlassPixel(src, glyphMask, u, gid, dimensions);
 }
 
@@ -999,38 +1004,67 @@ renderPipelineForFormat(__unsafe_unretained id<MTLDevice> device, MTLPixelFormat
     return pipeline;
 }
 
-static id<MTLTexture>
-lgScratchTextureForDestination(__unsafe_unretained id<MTLDevice> device,
-                               __unsafe_unretained id<MTLTexture> destTex) {
-    if (!device || !destTex) return nil;
-    NSUInteger dw = destTex.width;
-    NSUInteger dh = destTex.height;
-    MTLPixelFormat fmt = destTex.pixelFormat;
-    if (dw == 0 || dh == 0) return nil;
-
+// Match format and extent; never hand another command buffer an in-flight copy.
+static NPGScratchEntry *lgAcquireScratchTexture(id<MTLTexture> target, uintptr_t owner,
+                                                bool &newOwner) {
+    newOwner = false;
+    const NSUInteger w = target.width, h = target.height;
+    id<MTLDevice> device = target.device;
+    const MTLPixelFormat format = target.pixelFormat;
     os_unfair_lock_lock(&g_scratchLock);
-    if (!g_scratchTextures) g_scratchTextures = [NSMutableArray arrayWithCapacity:8];
-    for (id<MTLTexture> cached in g_scratchTextures) {
-        if (cached.device == device && cached.width == dw &&
-            cached.height == dh && cached.pixelFormat == fmt) {
+    if (!g_scratchTextures) g_scratchTextures = [NSMutableArray arrayWithCapacity:kScratchLimit];
+    for (NPGScratchEntry *entry in g_scratchTextures) {
+        id<MTLTexture> texture = entry.texture;
+        if (texture.device == device && texture.width == w && texture.height == h &&
+            texture.pixelFormat == format && entry->lease.availableTo(owner)) {
+            newOwner = entry->lease.owner == 0;
+            entry->lease.begin(owner);
             os_unfair_lock_unlock(&g_scratchLock);
-            return cached;
+            return entry;
         }
     }
-    MTLTextureDescriptor *desc =
-        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
-                                                           width:dw
-                                                          height:dh
-                                                       mipmapped:NO];
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                   width:w height:h mipmapped:NO];
     desc.storageMode = MTLStorageModePrivate;
     desc.usage = MTLTextureUsageShaderRead;
-    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
-    if (tex) {
-        if (g_scratchTextures.count >= 8) [g_scratchTextures removeObjectAtIndex:0];
-        [g_scratchTextures addObject:tex];
+    desc.hazardTrackingMode = MTLHazardTrackingModeTracked;
+    const NSUInteger estimate = [device heapTextureSizeAndAlignWithDescriptor:desc].size;
+    if (!estimate || estimate > kScratchByteBudget) {
+        os_unfair_lock_unlock(&g_scratchLock);
+        return nil;
     }
+    while (g_scratchTextures.count >= kScratchLimit || g_scratchBytes > kScratchByteBudget - estimate) {
+        NSUInteger index = 0;
+        while (index < g_scratchTextures.count && g_scratchTextures[index]->lease.owner) ++index;
+        if (index == g_scratchTextures.count) {
+            os_unfair_lock_unlock(&g_scratchLock);
+            return nil;
+        }
+        g_scratchBytes -= g_scratchTextures[index].bytes;
+        [g_scratchTextures removeObjectAtIndex:index];
+    }
+    id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
+    const NSUInteger bytes = MAX(estimate, texture.allocatedSize);
+    if (!texture || bytes > kScratchByteBudget - g_scratchBytes) {
+        os_unfair_lock_unlock(&g_scratchLock);
+        return nil;
+    }
+    NPGScratchEntry *entry = [NPGScratchEntry new];
+    entry.texture = texture;
+    entry.bytes = bytes;
+    entry->lease.begin(owner);
+    [g_scratchTextures addObject:entry];
+    g_scratchBytes += bytes;
+    newOwner = true;
     os_unfair_lock_unlock(&g_scratchLock);
-    return tex;
+    return entry;
+}
+
+static void lgFinishScratchEncoding(NPGScratchEntry *entry, uintptr_t owner, bool releaseLease) {
+    os_unfair_lock_lock(&g_scratchLock);
+    if (releaseLease) entry->lease.complete(owner);
+    else entry->lease.endEncoding(owner);
+    os_unfair_lock_unlock(&g_scratchLock);
 }
 
 static bool lgEnsureClockSharedMaskMapping(void) {
@@ -1145,55 +1179,17 @@ lgClockMaskTexture(__unsafe_unretained id<MTLDevice> device) {
     return texture;
 }
 
-// radius and bezel scale from the shortest surface side
-
-static const float kCornerRadiusRatio = 28.0f / 220.0f;
-static const float kMaxBezelPx        = 34.0f;
-
-static void ensureUniforms(__unsafe_unretained id<MTLDevice> device, uint64_t w, uint64_t h) {
-    if (g_uniformsBuf) return; // buffer itself only needs allocating once
-
-    g_uniformsBuf = [device newBufferWithLength:sizeof(LGUniforms)
-                                        options:MTLResourceStorageModeShared];
-    if (!g_uniformsBuf) return;
-
-    LGUniforms *u = (LGUniforms *)g_uniformsBuf.contents;
-
-    // unused placeholder kept for uniform layout
-    u->screenResolution = simd_make_float2(750.f, 1334.f);
-    u->cardOrigin               = simd_make_float2(0.f, 0.f);
-    u->glassThickness          = 18.f;
-    u->refractionScale         = 2.6f;
-    u->refractiveIndex         = 1.85f;
-    u->wallpaperOrigin         = simd_make_float2(0.f, 0.f);
-    u->samplingTransformX      = simd_make_float2(1.f, 0.f);
-    u->samplingTransformY      = simd_make_float2(0.f, 1.f);
-    u->samplingTransformOffset = simd_make_float2(0.f, 0.f);
-    u->samplingOrientation     = 1.f;
-    u->backdropZoom            = 1.f;
-    u->shapeScale              = 1.f;
-    u->shapeOrigin             = simd_make_float2(0.f, 0.f);
-    u->shapeSize               = simd_make_float2(0.f, 0.f);
-    u->useGlyphMask            = 0.f;
-    u->dispersionStrength      = 5.0f;
-    u->fresnelGlareStrength    = 0.5f;
-    u->borderWidthPixels       = 2.0f;
-    lglog("uniforms buffer allocated (geometry refreshed per-frame)");
-}
-
-static void updateUniformsForFrame(uint64_t w, uint64_t h) {
-    if (!g_uniformsBuf) return;
-    LGUniforms *u = (LGUniforms *)g_uniformsBuf.contents;
-
-    float fw = (float)w, fh = (float)h;
-    float shortest = fminf(fw, fh);
-
-    u->resolution          = simd_make_float2(fw, fh);
-    u->outputResolution    = simd_make_float2(fw, fh);
-    u->wallpaperResolution = simd_make_float2(fw, fh);
-    u->lensOrigin          = simd_make_float2(0.f, 0.f);
-    u->radius              = kCornerRadiusRatio * shortest;
-    u->bezelWidth           = kMaxBezelPx;
+// A draw gets its own immutable snapshot instead of reading a shared staging buffer.
+static LGUniforms lgFrameUniforms(NSUInteger width, NSUInteger height) {
+    LGUniforms u{};
+    u.resolution = simd_make_float2((float)width, (float)height);
+    u.outputResolution = u.wallpaperResolution = u.resolution;
+    u.screenResolution = simd_make_float2(750.f, 1334.f);
+    u.samplingTransformX = simd_make_float2(1.f, 0.f);
+    u.samplingTransformY = simd_make_float2(0.f, 1.f);
+    u.samplingOrientation = 1.f;
+    u.backdropZoom = u.shapeScale = 1.f;
+    return u;
 }
 
 typedef struct {
@@ -1218,6 +1214,7 @@ static const LGHostParams kHostDefaults[] = {
 };
 static const int kHostCount = (int)(sizeof(kHostDefaults) / sizeof(kHostDefaults[0]));
 static_assert(kHostCount == LGHostIdentifierCount, "registry and renderer host order diverged");
+static os_unfair_lock g_hostStateLock = OS_UNFAIR_LOCK_INIT;
 static LGHostParams g_hostParams[kHostCount];
 static uint32_t g_darkAtoms[kHostCount];
 static bool         g_hostParamsInit = false;
@@ -1302,6 +1299,7 @@ static void lgReloadHostPrefs(void) {
     NSNumber *debugLogging = prefs[@"Debug.Logging.Enabled"];
     gNPGBackboardDebugLogging = [debugLogging isKindOfClass:NSNumber.class]
         ? debugLogging.boolValue : false;
+    os_unfair_lock_lock(&g_hostStateLock);
     NSNumber *fresnelStrength = prefs[@"Renderer.FresnelGlareStrength"];
     g_fresnelGlareStrength = [fresnelStrength isKindOfClass:NSNumber.class]
         ? fminf(1.0f, fmaxf(0.0f, fresnelStrength.floatValue)) : 0.5f;
@@ -1354,11 +1352,9 @@ static void lgReloadHostPrefs(void) {
         }
     }
     g_hostParamsInit = true;
-
-    lglog("lgReloadHostPrefs: %s (%d hosts, %d overrides) notification.bezel=%.3f refr=%.2f",
-          prefs ? "loaded prefs" : "defaults", kHostCount, overrides,
-          g_hostParams[kHostCount > 1 ? 1 : 0].bezelWidthPoints,
-          g_hostParams[kHostCount > 1 ? 1 : 0].refractionScale);
+    os_unfair_lock_unlock(&g_hostStateLock);
+    lglog("lgReloadHostPrefs: %s (%d hosts, %d overrides)",
+          prefs ? "loaded prefs" : "defaults", kHostCount, overrides);
 }
 
 static void lgPrefsReloadCallback(CFNotificationCenterRef c, void *o, CFStringRef n,
@@ -1378,66 +1374,96 @@ static void lgStartPrefsObserver(void) {
         NULL, CFNotificationSuspensionBehaviorCoalesce);
 }
 
+struct NPGDestination {
+    void *surface;
+    void *texture;
+};
+
+static NPGDestination lgReadDestination(void *ctx) {
+    if (!ctx || g_contextDestSurfaceOffset < 0 || g_destinationTextureOffset < 0) return {};
+    auto *surface = *(uint8_t **)((uint8_t *)ctx + g_contextDestSurfaceOffset);
+    if ((uintptr_t)surface < 0x10000u) return {};
+    return { surface, *(void **)(surface + g_destinationTextureOffset) };
+}
+
+static bool lgCanCopyDestination(id<MTLTexture> tex) {
+    if (!tex || tex.textureType != MTLTextureType2D || tex.sampleCount != 1 ||
+        tex.framebufferOnly || tex.storageMode == MTLStorageModeMemoryless ||
+        !tex.width || !tex.height || tex.width > 4096 || tex.height > 4096 ||
+        !(tex.usage & MTLTextureUsageRenderTarget)) return false;
+    switch (tex.pixelFormat) {
+        case MTLPixelFormatBGRA8Unorm:
+        case MTLPixelFormatBGRA8Unorm_sRGB:
+        case MTLPixelFormatRGBA8Unorm:
+        case MTLPixelFormatRGBA8Unorm_sRGB:
+        case MTLPixelFormatRGB10A2Unorm:
+        case MTLPixelFormatBGR10A2Unorm:
+        case MTLPixelFormatRGBA16Float:
+        case MTLPixelFormatRGBA16Unorm:
+        case MTLPixelFormatBGR10_XR:
+        case MTLPixelFormatBGR10_XR_sRGB:
+        case MTLPixelFormatBGRA10_XR:
+        case MTLPixelFormatBGRA10_XR_sRGB:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void lgNoteSkippedPass(const char *reason) {
+    static unsigned count = 0;
+    if (__sync_fetch_and_add(&count, 1) < 24)
+        lglog("notification frosted pass skipped: %s; kept CA output", reason);
+}
+
 static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                                float opacity, void *surface, float scale,
                                bool flag, void *cm, void *shape, float *out)
 {
-    static uint64_t tsum_stop = 0, tsum_ours = 0, tsum_gauss = 0, tcount = 0;
-    uint64_t t_start = mach_absolute_time();
+    // Always let QuartzCore produce its output exactly once, even if the custom
+    // pass has no usable texture or encoder. Preserve the 0.1.52 call contract.
+    if (g_inLegacyRender && g_origGaussR14) {
+        g_origGaussR14(self, filter, layer, ctx, opacity, surface,
+                       0.0f, g_legacyRenderOffset, cm, shape, out);
+    } else if (g_origGaussR13) {
+        g_origGaussR13(self, filter, layer, ctx, opacity, surface,
+                       0.0f, flag, cm, shape, out);
+    } else return;
 
-    // trace only the first calls so render logs stay usable
-    static uint64_t g_traceCalls = 0;
-    uint64_t callN = ++g_traceCalls;
-#define R13TRACE(...) do { if (callN <= 3) lglog(__VA_ARGS__); } while (0)
-    R13TRACE("R13[%llu] ENTER ctx=%p surface=%p opacity=%.2f scale=%.2f flag=%d",
-             callN, ctx, surface, opacity, scale, (int)flag);
-
+    if (!ctx || g_cmdBufOffset < 0 || !g_stopEncoders) return;
     auto *metalCtx = (uint8_t *)ctx;
-    auto *surf     = (uint8_t *)surface;
-
-    if (g_cmdBufOffset < 0) {
-        lglog("ourCustomRender13: command-buffer offset unresolved, skipping");
+    void *rawCmdBuf = *(void **)(metalCtx + g_cmdBufOffset);
+    const NPGDestination destination = lgReadDestination(ctx);
+    id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)rawCmdBuf;
+    id<MTLTexture> destTex = (__bridge id<MTLTexture>)destination.texture;
+    if (!cmdBuf || cmdBuf.status > MTLCommandBufferStatusEnqueued ||
+        !lgCanCopyDestination(destTex) || cmdBuf.device != destTex.device) {
+        lgNoteSkippedPass("unsupported CA target or command buffer");
+        return;
+    }
+    id<MTLDevice> device = destTex.device;
+    id<MTLRenderPipelineState> renderPipeline = renderPipelineForFormat(device, destTex.pixelFormat);
+    if (!renderPipeline || renderPipeline.device != device) {
+        lgNoteSkippedPass("no compatible Metal pipeline");
         return;
     }
 
-    void *rawCmdBuf  = *(void **)(metalCtx + g_cmdBufOffset);
-    void *rawOrigTex = g_sourceTextureOffset >= 0
-        ? *(void **)(surf + g_sourceTextureOffset) : nullptr;
-
-    if (!rawCmdBuf || !rawOrigTex) {
-        lglog("ourCustomRender13: early exit, cmdBuf=%p origTex=%p", rawCmdBuf, rawOrigTex);
-        return;
-    }
-
-    __unsafe_unretained id<MTLCommandBuffer> cmdBuf  = (__bridge id<MTLCommandBuffer>)rawCmdBuf;
-    __unsafe_unretained id<MTLTexture>       origTex = (__bridge id<MTLTexture>)rawOrigTex;
-
-    __unsafe_unretained id<MTLDevice> device = origTex.device;
-    if (!device) { lglog("ourCustomRender13: origTex has no device, skip"); return; }
-
-    uint64_t w = (uint64_t)origTex.width;
-    uint64_t h = (uint64_t)origTex.height;
-    if (w == 0 || h == 0) { lglog("ourCustomRender13: zero dims, skip"); return; }
-    R13TRACE("R13[%llu] cmdBuf=%p origTex=%p device=%p dims=%llux%llu", callN, rawCmdBuf, rawOrigTex, (__bridge void *)device, w, h);
-
-    ensurePipeline(device);
-    if (!g_shaderLibrary) { lglog("ourCustomRender13: no shader library"); return; }
-
-    ensureUniforms(device, w, h);
-    if (!g_uniformsBuf) { lglog("ourCustomRender13: no uniforms buf"); return; }
-    updateUniformsForFrame(w, h);
-    R13TRACE("R13[%llu] pipeline+uniforms ready", callN);
-
-    LGUniforms lu = *(LGUniforms *)g_uniformsBuf.contents;
+    const uint64_t w = (uint64_t)destTex.width, h = (uint64_t)destTex.height;
+    LGUniforms lu = lgFrameUniforms((NSUInteger)w, (NSUInteger)h);
     uint32_t ftype = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     bool darkTint = false;
-    const LGHostParams *hp = lgHostParamsForAtom(ftype, &darkTint);
-    float shortestF = fminf((float)w, (float)h);
-
+    os_unfair_lock_lock(&g_hostStateLock);
+    const LGHostParams hostSnapshot = *lgHostParamsForAtom(ftype, &darkTint);
     auto radiusIt = g_radiusRoutes.find(ftype);
-    float radiusRatio = radiusIt != g_radiusRoutes.end()
-        ? radiusIt->second.radiusRatio : hp->radiusRatio;
+    const bool routedRadius = radiusIt != g_radiusRoutes.end();
+    const LGRadiusRoute radiusRoute = routedRadius ? radiusIt->second : LGRadiusRoute{};
+    const float fresnelStrength = g_fresnelGlareStrength;
+    const float coverSheetRadius = g_coverSheetCornerRadiusPoints;
+    os_unfair_lock_unlock(&g_hostStateLock);
+    const LGHostParams *hp = &hostSnapshot;
+    float shortestF = fminf((float)w, (float)h);
+    float radiusRatio = routedRadius ? radiusRoute.radiusRatio : hp->radiusRatio;
     lu.radius          = radiusRatio * shortestF;
     float pixelsPerPoint = fmaxf(0.1f, scale * 2.0f);
     lu.borderWidthPixels = pixelsPerPoint;
@@ -1448,7 +1474,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.refractiveIndex    = hp->refractiveIndex;
     lu.dispersionStrength = hp->dispersionStrength;
     lu.fresnelGlareStrength = !strcmp(hp->prefPrefix, "Clock")
-        ? g_fresnelGlareStrength : 0.0f;
+        ? fresnelStrength : 0.0f;
     lu.tintColor          = darkTint ? simd_make_float4(hp->darkTintR, hp->darkTintG, hp->darkTintB, hp->darkTintStrength)
                                   : simd_make_float4(hp->tintR, hp->tintG, hp->tintB, hp->tintStrength);
 
@@ -1456,12 +1482,11 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         static int keyboardGeometryLogs = 0;
         int logIndex = __sync_fetch_and_add(&keyboardGeometryLogs, 1);
         if (logIndex < 80) {
-            bool routedRadius = radiusIt != g_radiusRoutes.end();
             lglog("keyboard-geometry[%d] atom=0x%x tex=%llux%llu dark=%d "
                   "route=%d routeHost=%d hostRatio=%.6f selectedRatio=%.6f "
                   "radius=%.3f bezelWidth=%.3fpt bezel=%.3f",
                   logIndex, ftype, w, h, darkTint, routedRadius,
-                  routedRadius ? radiusIt->second.host : -1,
+                  routedRadius ? radiusRoute.host : -1,
                   hp->radiusRatio, radiusRatio, lu.radius,
                   hp->bezelWidthPoints, lu.bezelWidth);
         }
@@ -1525,7 +1550,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     } else if (!strcmp(hp->prefPrefix, "CoverSheet")) {
 
         lu.useGlyphMask = -1.f;
-        float coverSheetCornerRadiusPoints = g_coverSheetCornerRadiusPoints;
+        float coverSheetCornerRadiusPoints = coverSheetRadius;
         lu.radius = coverSheetCornerRadiusPoints * 2.0f;
         LGCoverSheetSharedState state = {};
         bool coverStateValid = LGCoverSheetReadSharedState(&state) && state.active;
@@ -1581,7 +1606,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         }
     }
 
-    if (g_radiusRoutes.find(ftype) != g_radiusRoutes.end()) {
+    if (routedRadius) {
         static int sPrefsGeometryLogs = 0;
         if (__sync_fetch_and_add(&sPrefsGeometryLogs, 1) < 20) {
             lglog("prefs render atom=0x%x tex=%llux%llu ratio=%.4f radius=%.2f bezel=%.2f",
@@ -1589,149 +1614,69 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         }
     }
 
-    R13TRACE("R13[%llu] before g_origGaussR13(%p)", callN, (void *)g_origGaussR13);
-    if (g_inLegacyRender && g_origGaussR14) {
-        g_origGaussR14(self, filter, layer, ctx, opacity, surface,
-                       0.0f, g_legacyRenderOffset, cm, shape, out);
-    } else if (g_origGaussR13) {
-        g_origGaussR13(self, filter, layer, ctx, opacity, surface,
-                       0.0f, flag, cm, shape, out);
+    // Never allow a stored preference from an older build to turn the
+    // notification host's frosted glass into a displaced or refracted image.
+    if (!strcmp(hp->prefPrefix, "Notification") || !strcmp(hp->prefPrefix, "Root")) {
+        lu.bezelWidth = lu.refractionScale = lu.dispersionStrength = 0.0f;
+        lu.refractiveIndex = lu.backdropZoom = 1.0f;
     }
-    uint64_t t_afterGauss = mach_absolute_time();
-    R13TRACE("R13[%llu] after g_origGaussR13", callN);
 
-    rawCmdBuf = *(void **)(metalCtx + g_cmdBufOffset);
-    cmdBuf = rawCmdBuf ? (__bridge id<MTLCommandBuffer>)rawCmdBuf : nil;
-    uint8_t *destSurf = g_contextDestSurfaceOffset >= 0
-        ? *(uint8_t **)(metalCtx + g_contextDestSurfaceOffset) : nullptr;
-
-    bool plausibleDestSurf = (uintptr_t)destSurf >= 0x10000u;
-    void *rawDestTex = (plausibleDestSurf && g_destinationTextureOffset >= 0)
-        ? *(void **)(destSurf + g_destinationTextureOffset) : nullptr;
-    __unsafe_unretained id<MTLTexture> destTex =
-        rawDestTex ? (__bridge id<MTLTexture>)rawDestTex : nil;
-
-    bool compatibleDimensions =
-        destTex &&
-        destTex.width > 0 && destTex.height > 0 &&
-        destTex.width <= 4096 && destTex.height <= 4096;
-    if (!cmdBuf || !destTex || destTex.device != device ||
-        !compatibleDimensions ||
-        !(destTex.usage & MTLTextureUsageRenderTarget)) {
-        static int sBadDestinationLogs = 0;
-        if (__sync_fetch_and_add(&sBadDestinationLogs, 1) < 20) {
-            lglog("ourCustomRender13: unusable CA destination atom=0x%x surf=%p tex=%p src=%llux%llu dst=%lux%lu usage=%lu; kept stock pass",
-                  ftype, destSurf, rawDestTex, w, h,
-                  (unsigned long)destTex.width, (unsigned long)destTex.height,
-                  (unsigned long)destTex.usage);
-        }
-        return;
-    }
-    lu.outputResolution =
-        simd_make_float2((float)destTex.width, (float)destTex.height);
-
-    os_unfair_lock_lock(&g_loggedRenderAtomsLock);
-    bool firstSuccessfulAtom = g_loggedRenderAtoms.insert(ftype).second;
-    os_unfair_lock_unlock(&g_loggedRenderAtomsLock);
-    if (firstSuccessfulAtom) {
-        lglog("render destination ready atom=0x%x host=%s src=%llux%llu dst=%lux%lu radius=%.2f bezel=%.2f aux=%.1f",
-              ftype, hp->prefPrefix, w, h,
-              (unsigned long)destTex.width, (unsigned long)destTex.height, lu.radius,
-              lu.bezelWidth, lu.useGlyphMask);
-    }
-    R13TRACE("R13[%llu] CA destination surf=%p tex=%p dims=%lux%lu",
-             callN, destSurf, rawDestTex,
-             (unsigned long)destTex.width, (unsigned long)destTex.height);
-
-    if (!g_stopEncoders) { lglog("ourCustomRender13: null stopEncoders"); return; }
-    R13TRACE("R13[%llu] before stopEncoders(%p)", callN, (void *)g_stopEncoders);
     g_stopEncoders(ctx);
-    uint64_t t_afterStop = mach_absolute_time();
-    R13TRACE("R13[%llu] after stopEncoders, before encoder", callN);
-
-    rawCmdBuf = *(void **)(metalCtx + g_cmdBufOffset);
-    cmdBuf = rawCmdBuf ? (__bridge id<MTLCommandBuffer>)rawCmdBuf : nil;
-    if (!cmdBuf) {
-        lglog("ourCustomRender13: command buffer unavailable after stopEncoders");
+    const NPGDestination afterStop = lgReadDestination(ctx);
+    if (*(void **)(metalCtx + g_cmdBufOffset) != rawCmdBuf ||
+        afterStop.surface != destination.surface || afterStop.texture != destination.texture ||
+        cmdBuf.status > MTLCommandBufferStatusEnqueued) {
+        lgNoteSkippedPass("CA switched command buffer or destination");
         return;
     }
-
-    // Blit QuartzCore's exact, pixel-aligned destTex (populated by g_origGaussR13)
-    // into a 1:1 scratch texture so the fragment shader never samples an oversized
-    // or offset raw backdrop surface.
-    id<MTLTexture> glassSourceTexture = origTex;
-    id<MTLTexture> scratchTex = lgScratchTextureForDestination(device, destTex);
-    if (scratchTex) {
-        id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
-        if (blit) {
-            [blit copyFromTexture:destTex
-                      sourceSlice:0
-                      sourceLevel:0
-                     sourceOrigin:MTLOriginMake(0, 0, 0)
-                       sourceSize:MTLSizeMake(destTex.width, destTex.height, 1)
-                        toTexture:scratchTex
-                 destinationSlice:0
-                 destinationLevel:0
-                destinationOrigin:MTLOriginMake(0, 0, 0)];
-            [blit endEncoding];
-            glassSourceTexture = scratchTex;
-            lu.resolution = simd_make_float2((float)destTex.width, (float)destTex.height);
-            lu.outputResolution = lu.resolution;
-            lu.wallpaperResolution = lu.resolution;
-        }
-    }
-
-    id<MTLRenderPipelineState> renderPipeline =
-        renderPipelineForFormat(device, destTex.pixelFormat);
-    if (!renderPipeline) {
-        lglog("ourCustomRender13: no render pipeline, kept stock pass");
+    const uintptr_t owner = (uintptr_t)rawCmdBuf;
+    bool newOwner = false;
+    NPGScratchEntry *scratch = lgAcquireScratchTexture(destTex, owner, newOwner);
+    if (!scratch) { lgNoteSkippedPass("scratch pool unavailable"); return; }
+    id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+    if (!blit) {
+        lgFinishScratchEncoding(scratch, owner, newOwner);
+        lgNoteSkippedPass("no blit encoder");
         return;
     }
+    // Preserve QuartzCore's pixel positions. There is intentionally no fallback
+    // to the raw source texture, which has a different crop/coordinate system.
+    [blit copyFromTexture:destTex
+              sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(destTex.width, destTex.height, 1)
+                toTexture:scratch.texture
+         destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
 
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = destTex;
-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
-    if (!enc) { lglog("ourCustomRender13: nil render encoder"); return; }
-    [enc setRenderPipelineState:renderPipeline];
-    [enc setFragmentTexture:glassSourceTexture atIndex:0];
-    [enc setFragmentTexture:clockMask atIndex:1];
-    [enc setFragmentBytes:&lu length:sizeof(lu) atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc endEncoding];
-
     std::string renderedNotification;
-    if (lgShouldSignalRenderedForAtom(ftype, &renderedNotification)) {
-        [cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> completedBuffer) {
-            if (completedBuffer.status != MTLCommandBufferStatusCompleted) return;
+    if (enc) {
+        [enc setRenderPipelineState:renderPipeline];
+        [enc setFragmentTexture:scratch.texture atIndex:0];
+        [enc setFragmentTexture:clockMask atIndex:1];
+        [enc setFragmentBytes:&lu length:sizeof(lu) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc endEncoding];
+        lgShouldSignalRenderedForAtom(ftype, &renderedNotification);
+    } else {
+        lgNoteSkippedPass("no render encoder");
+    }
+    // Register even if the draw failed after the blit. Explicitly retain the
+    // resources used by this pass in case CA's command buffer doesn't retain.
+    [cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> completedBuffer) {
+        id<MTLTexture> keptTarget __attribute__((objc_precise_lifetime)) = destTex;
+        id<MTLTexture> keptMask __attribute__((objc_precise_lifetime)) = clockMask;
+        id<MTLRenderPipelineState> keptPipeline __attribute__((objc_precise_lifetime)) = renderPipeline;
+        (void)keptTarget; (void)keptMask; (void)keptPipeline;
+        if (newOwner) lgFinishScratchEncoding(scratch, owner, true);
+        if (completedBuffer.status == MTLCommandBufferStatusCompleted && !renderedNotification.empty())
             lgMarkRenderedAndNotify(renderedNotification);
-        }];
-    }
-
-    uint64_t t_afterOurs = mach_absolute_time();
-    R13TRACE("R13[%llu] after our compute dispatch", callN);
-
-    R13TRACE("R13[%llu] DONE", callN);
-
-    tsum_stop  += (t_afterStop  - t_afterGauss);
-    tsum_ours  += (t_afterOurs  - t_afterStop);
-    tsum_gauss += (t_afterGauss - t_start);
-    tcount++;
-    if (tcount >= 6000) {
-        static mach_timebase_info_data_t tb = {0, 0};
-        if (tb.denom == 0) mach_timebase_info(&tb);
-        double scaleUs = (double)tb.numer / tb.denom / 1000.0;
-        double avgStop  = (double)tsum_stop  / tcount * scaleUs;
-        double avgOurs  = (double)tsum_ours  / tcount * scaleUs;
-        double avgGauss = (double)tsum_gauss / tcount * scaleUs;
-        double avgTotal = avgStop + avgOurs + avgGauss;
-        lglog("timing (avg over %llu calls): stopEncoders=%.0fus  ourRender=%.0fus  gaussCall=%.0fus  total=%.0fus (%.2fms)",
-              tcount, avgStop, avgOurs, avgGauss, avgTotal, avgTotal / 1000.0);
-        tsum_stop = tsum_ours = tsum_gauss = 0;
-        tcount = 0;
-    }
-#undef R13TRACE
+    }];
+    lgFinishScratchEncoding(scratch, owner, false);
 }
 
 // cloned descriptors must report non identity while hooked descriptors keep stock identity
@@ -2165,34 +2110,46 @@ static bool registerCustomFilter(void) {
 
     lgStartPrefsObserver();
 
+    os_unfair_lock_lock(&g_hostStateLock);
     g_hostParams[0].atom = atomId;
+    os_unfair_lock_unlock(&g_hostStateLock);
     lgRegisterCustomAtom(atomId, registrationDescriptor, kCustomFilterTypeName);
     NSString *rootRefreshName = [[NSString stringWithUTF8String:kHostDefaults[0].typeName]
         stringByAppendingString:@".refresh"];
     uint32_t rootRefreshAtom = g_internAtom(rootRefreshName.UTF8String);
     if (rootRefreshAtom) {
+        os_unfair_lock_lock(&g_hostStateLock);
         g_refreshRoutes[rootRefreshAtom] = { 0, false };
+        os_unfair_lock_unlock(&g_hostStateLock);
         lgRegisterCustomAtom(rootRefreshAtom, registrationDescriptor, kHostDefaults[0].typeName);
     }
     for (int i = 1; i < kHostCount; i++) {
         uint32_t a = g_internAtom(kHostDefaults[i].typeName);
+        os_unfair_lock_lock(&g_hostStateLock);
         g_hostParams[i].atom = a;
+        os_unfair_lock_unlock(&g_hostStateLock);
         if (a && a != atomId) lgRegisterCustomAtom(a, registrationDescriptor, kHostDefaults[i].typeName);
         NSString *refreshName = [[NSString stringWithUTF8String:kHostDefaults[i].typeName]
             stringByAppendingString:@".refresh"];
         uint32_t refreshAtom = g_internAtom(refreshName.UTF8String);
         if (refreshAtom) {
+            os_unfair_lock_lock(&g_hostStateLock);
             g_refreshRoutes[refreshAtom] = { i, false };
+            os_unfair_lock_unlock(&g_hostStateLock);
             lgRegisterCustomAtom(refreshAtom, registrationDescriptor, kHostDefaults[i].typeName);
         }
         NSString *darkName = [[NSString stringWithUTF8String:kHostDefaults[i].typeName] stringByAppendingString:@".dark"];
         uint32_t da = g_internAtom(darkName.UTF8String);
+        os_unfair_lock_lock(&g_hostStateLock);
         g_darkAtoms[i] = da;
+        os_unfair_lock_unlock(&g_hostStateLock);
         if (da && da != a) lgRegisterCustomAtom(da, registrationDescriptor, darkName.UTF8String);
         NSString *darkRefreshName = [darkName stringByAppendingString:@".refresh"];
         uint32_t darkRefreshAtom = g_internAtom(darkRefreshName.UTF8String);
         if (darkRefreshAtom) {
+            os_unfair_lock_lock(&g_hostStateLock);
             g_refreshRoutes[darkRefreshAtom] = { i, true };
+            os_unfair_lock_unlock(&g_hostStateLock);
             lgRegisterCustomAtom(darkRefreshAtom, registrationDescriptor, darkName.UTF8String);
         }
         if (lgUsesDynamicRadiusRoute(i)) {
@@ -2201,28 +2158,36 @@ static bool registerCustomFilter(void) {
                     stringByAppendingFormat:@".r%d", step];
                 uint32_t ra = g_internAtom(radiusName.UTF8String);
                 if (ra) {
+                    os_unfair_lock_lock(&g_hostStateLock);
                     g_radiusRoutes[ra] = { i, (float)step / (float)kDynamicRadiusSteps, false };
+                    os_unfair_lock_unlock(&g_hostStateLock);
                     lgRegisterCustomAtom(ra, registrationDescriptor, radiusName.UTF8String);
                     NSString *radiusRefreshName = [radiusName stringByAppendingString:@".refresh"];
                     uint32_t radiusRefreshAtom = g_internAtom(radiusRefreshName.UTF8String);
                     if (radiusRefreshAtom) {
+                        os_unfair_lock_lock(&g_hostStateLock);
                         g_radiusRoutes[radiusRefreshAtom] =
                             { i, (float)step / (float)kDynamicRadiusSteps, false };
+                        os_unfair_lock_unlock(&g_hostStateLock);
                         lgRegisterCustomAtom(radiusRefreshAtom, registrationDescriptor, radiusName.UTF8String);
                     }
                 }
                 NSString *darkRadiusName = [radiusName stringByAppendingString:@".dark"];
                 uint32_t rda = g_internAtom(darkRadiusName.UTF8String);
                 if (rda) {
+                    os_unfair_lock_lock(&g_hostStateLock);
                     g_radiusRoutes[rda] = { i, (float)step / (float)kDynamicRadiusSteps, true };
+                    os_unfair_lock_unlock(&g_hostStateLock);
                     lgRegisterCustomAtom(rda, registrationDescriptor, darkRadiusName.UTF8String);
                     NSString *darkRadiusRefreshName =
                         [darkRadiusName stringByAppendingString:@".refresh"];
                     uint32_t darkRadiusRefreshAtom =
                         g_internAtom(darkRadiusRefreshName.UTF8String);
                     if (darkRadiusRefreshAtom) {
+                        os_unfair_lock_lock(&g_hostStateLock);
                         g_radiusRoutes[darkRadiusRefreshAtom] =
                             { i, (float)step / (float)kDynamicRadiusSteps, true };
+                        os_unfair_lock_unlock(&g_hostStateLock);
                         lgRegisterCustomAtom(darkRadiusRefreshAtom, registrationDescriptor, darkRadiusName.UTF8String);
                     }
                 }

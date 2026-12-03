@@ -222,6 +222,9 @@ static void NPGUpdateMaterial(UIView *material) {
             UIView *strongMaterial = weakMaterial;
             NPGGlassPlatterView *strongOverlay = weakOverlay;
             if (!strongMaterial || !strongOverlay || !strongMaterial.window ||
+                objc_getAssociatedObject(strongMaterial, NPGOverlayKey) != strongOverlay ||
+                strongOverlay.superview != strongMaterial.superview ||
+                strongOverlay.window != strongMaterial.window ||
                 !NPGIsTargetMaterial(strongMaterial)) return;
             NPGApplyOverlayPresentation(strongMaterial, strongOverlay);
         };

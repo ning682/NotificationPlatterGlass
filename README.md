@@ -1,15 +1,20 @@
-# NotificationPlatterGlass 0.1.52
+# NotificationPlatterGlass 0.1.6
 
-Standalone CA/Metal liquid-glass notification card renderer for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. Does not require `com.hang.liquiddock`.
+Standalone CA/Metal notification card glass for iOS 16.x/17.x, packaged for **arm64 rootless** and **arm64e RootHide**. This repair starts at the exact 0.1.52 tree (`f5fb52c`); it does not use the 0.1.53–0.1.57 renderer or require Liquid Dock.
 
-- 0.1.52 wallpaper alignment & anti-flicker fix: blit QuartzCore's exact pixel-aligned `destTex` (populated by `g_origGaussR13`) into a 1:1 private GPU scratch texture before running the 3-ring frosted Metal pass so cards never sample an oversized/offset raw backdrop surface (eliminates wallpaper misalignment/distortion); hook `MTMaterialView -setHidden:` to prevent system scroll/stack passes from flashing native material back on, and reorder overlays in-place with `insertSubview:aboveSubview:` instead of detaching `CABackdropLayer`.
+- 0.1.6 preserves the 33-sample Metal blur, tint, rim, shadow and card layout. Each pass uses a frame-local parameter snapshot and copies only from the current QuartzCore destination. Temporary textures cannot be reused by another command buffer before completion. If the destination changes or the copy cannot be encoded, the pass leaves QuartzCore's result alone instead of sampling the raw backdrop. Transparent coverage no longer accumulates colored RGB, and old preferences cannot re-enable refraction for notification cards.
+- This fixes unsafe buffer reuse and a raw-texture fallback, not a verified QuartzCore logical crop. Wallpaper alignment, material continuity and flicker during scroll/stack transitions still require on-device verification.
+- The Debian revision is `0.1.6-3` to distinguish these builds from older 0.1.6 packages. It sorts below `0.1.52`; use the downloaded package rather than waiting for an automatic upgrade.
+
+## Previous versions
+- 0.1.52 attempted alignment using a destination snapshot, suppressed native material reappearance, and reordered overlays without detaching them. The supplied screen recording still shows background discontinuities and flicker.
 - 0.1.51 scroll-edge & cell-entry anti-flicker fix: disable `ignoresScreenClip` on `CABackdropLayer` and allow screen-clipped `destTex` in `NPGBackboardd` so cards crossing the top/bottom screen edge never skip the Metal frosted pass; trigger synchronous layout before presentation in `Tweak.xm` so newly entering/recycled cards resolve readiness on frame 0 without a 1-frame native-material flash.
 - 0.1.50 frosted blur & anti-flicker fix: compute real 3-ring Gaussian frosted blur + 1.45× wallpaper vibrancy + light/dark translucent glass tint (`#FFFFFF42` / `#18181C4D`) directly inside `NPGBackboardd`'s Metal fragment shader; restore single-filter `CABackdropLayer`, configure backdrop properties once (`scale = 0.50`), and use fixed `notification` / `notification.dark` filter types so scrolling never reconfigures the backdrop or drops readiness.
 
 - NPG ships its own SpringBoard frontend (`NotificationPlatterGlass.dylib`) and backboardd Metal renderer (`NPGBackboardd.dylib`) using an isolated NPG filter/group/notification namespace (`com.ning.notificationplatterglass.liquidglass.*`).
 - Notification cards keep NPG's existing matching (short-look list cards, Live Activity/media cards, banners), platter geometry, corner radius, content z-order, rim/shadow layers, and swipe/action handling (`NPGActionGlass.m` remains unchanged).
 - While probing the first GPU pass, the native `MTMaterialView` stays visible and the standalone backdrop layer composites at near-zero alpha; NPG switches to the standalone liquid surface only after `NPGBackboardd` confirms `MTLCommandBufferStatusCompleted` for the active filter variant. If the backend fails to resolve QuartzCore symbols or render on a given iOS build, the native material remains intact.
-- Optical defaults in `Shared/LGHostRegistry.h`: IOR 1.9, refraction scale 2.8, blur 0, specular 0.25, dispersion 0. Actual visual appearance and stability require on-device verification.
+- Notification rendering uses the original 33-sample blur, 1.45× saturation and light/dark tint from the 0.1.52 renderer. Refraction and dispersion are disabled even if old preferences request them. The existing 2.00× rim is separate from the blur pass.
 - Earlier NPG work retained: 2.00× edge-rim and raster optimization (0.1.43), banner hierarchy matching (0.1.44).
 
 Third-party provenance and license notice: `THIRD_PARTY_NOTICES.md`.
