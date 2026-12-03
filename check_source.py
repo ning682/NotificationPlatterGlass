@@ -5,6 +5,9 @@ root = Path(__file__).resolve().parent
 src = (root / 'Tweak.xm').read_text()
 npg = (root / 'NPGGlassPlatterView.m').read_text()
 header = (root / 'NPGGlassPlatterView.h').read_text()
+prefs_controller = (root / 'Prefs/NPGRootListController.m').read_text()
+prefs_header = (root / 'Prefs/PreferencesHeaders.h').read_text()
+package_verifier = (root / 'tools/verify_deb.py').read_text()
 control = (root / 'control').read_text()
 makefile = (root / 'Makefile').read_text()
 filter_data = plistlib.loads((root / 'NotificationPlatterGlass.plist').read_bytes())
@@ -27,6 +30,12 @@ assert '_dynamicBlurView.alpha = 1.0' in npg
 assert 'blurOpacity * 0.50' not in npg and '50% of BlurOpacityPercent' not in (root / 'README.md').read_text()
 assert '[platterHost convertRect:platterHost.bounds toView:parent]' in src
 assert 'Version: 0.2' in control.splitlines()
+assert 'valueForKey:@"_specifiers"' in prefs_controller
+assert 'setValue:specifiers forKey:@"_specifiers"]' in prefs_controller
+assert '_specifiers' not in prefs_header
+assert '_OBJC_IVAR_$_PSListController._specifiers' not in prefs_controller
+assert 'OBJC_IVAR_$_PSListController._specifiers' in package_verifier
+assert 'lipo' in package_verifier and 'PreferenceBundles/NotificationPlatterGlassPrefs.bundle' in package_verifier
 assert 'blurOpacity' in header and 'npg_applyBlurOpacity' in npg
 assert 'NPGReadGlassOpacity' not in npg and 'GlassOpacityPercent' not in npg
 assert 'glassOpacity' not in header and 'opacityMaskView' not in npg

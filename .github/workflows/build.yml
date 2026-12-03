@@ -49,6 +49,7 @@ jobs:
           set -- packages/*.deb
           test "$#" -eq 1 && test -f "$1"
           dpkg-deb -f "$1" Package Version Architecture
+          python3 tools/verify_deb.py "$1" '${{ matrix.arch }}' 0.2
           test "$(dpkg-deb -f "$1" Package)" = 'com.ning.notificationplatterglass'
           test "$(dpkg-deb -f "$1" Version)" = '0.2'
           test "$(dpkg-deb -f "$1" Architecture)" = 'iphoneos-${{ matrix.arch }}'

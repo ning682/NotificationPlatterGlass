@@ -1,6 +1,6 @@
 # NotificationPlatterGlass 0.2
 
-Stable rollback baseline: 0.2 is a version-only update of 0.1.44-2 (`c95f276`). Both dark rim bands and the dark-mode rear-card fix are unchanged.
+Stable rollback baseline: 0.2 retains the 0.1.44-2 appearance, including both dark rim bands and the dark-mode rear-card fix. The preferences controller avoids a direct link to `PSListController._specifiers`; package verification checks the settings bundle, resources, and target Mach-O slice.
 
 Notification-card glass for iOS 17.2.1, packaged for arm64 rootless and arm64e RootHide.
 

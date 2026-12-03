@@ -5,10 +5,7 @@
 - (void)setPreferenceValue:(id)value specifier:(id)specifier;
 @end
 
-@interface PSListController : PSViewController {
-@protected
-    NSMutableArray *_specifiers;
-}
+@interface PSListController : PSViewController
 @property(nonatomic,retain) NSMutableArray *specifiers;
 - (NSMutableArray *)loadSpecifiersFromPlistName:(NSString *)name target:(PSListController *)target;
 - (NSMutableArray *)loadSpecifiersFromPlistName:(NSString *)name target:(PSListController *)target bundle:(NSBundle *)bundle;

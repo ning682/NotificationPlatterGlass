@@ -8,8 +8,13 @@ static CFStringRef const kNPGNotify = CFSTR("com.ning.notificationplatterglass.p
 
 @implementation NPGRootListController
 - (NSMutableArray *)specifiers {
-    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
-    return _specifiers;
+    // Keep PSListController's cache without linking its private ivar symbol.
+    NSMutableArray *specifiers = [self valueForKey:@"_specifiers"];
+    if (!specifiers) {
+        specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+        [self setValue:specifiers forKey:@"_specifiers"];
+    }
+    return specifiers;
 }
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
