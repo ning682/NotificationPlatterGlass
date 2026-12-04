@@ -26,6 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 check_source.py
+          python3 tests/performance_pixels.py --require-columns
+          python3 tests/performance_equivalence.py
           cc -std=c11 -Wall -Wextra -Werror tests/stack_geometry.c -lm -o "$RUNNER_TEMP/npg-stack-geometry"
           "$RUNNER_TEMP/npg-stack-geometry"
       - name: Install RootHide toolchain and SDK
@@ -45,18 +47,18 @@ jobs:
         run: |
           set -euo pipefail
           make clean
-          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} PACKAGE_VERSION=0.2.2
+          make package ARCHS=${{ matrix.arch }} THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} PACKAGE_VERSION=0.2.3
           set -- packages/*.deb
           test "$#" -eq 1 && test -f "$1"
           dpkg-deb -f "$1" Package Version Architecture
-          python3 tools/verify_deb.py "$1" '${{ matrix.arch }}' 0.2.2
+          python3 tools/verify_deb.py "$1" '${{ matrix.arch }}' 0.2.3
           test "$(dpkg-deb -f "$1" Package)" = 'com.ning.notificationplatterglass'
-          test "$(dpkg-deb -f "$1" Version)" = '0.2.2'
+          test "$(dpkg-deb -f "$1" Version)" = '0.2.3'
           test "$(dpkg-deb -f "$1" Architecture)" = 'iphoneos-${{ matrix.arch }}'
           mkdir -p packages/${{ matrix.package_dir }}
           mv "$1" packages/${{ matrix.package_dir }}/
       - uses: actions/upload-artifact@v4
         with:
-          name: notification-platter-glass-0.2.2-stack-${{ matrix.package_dir }}-${{ matrix.arch }}
+          name: notification-platter-glass-0.2.3-stack-${{ matrix.package_dir }}-${{ matrix.arch }}
           path: packages/${{ matrix.package_dir }}/*.deb
           if-no-files-found: error

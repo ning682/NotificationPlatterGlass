@@ -7,6 +7,21 @@
 #import <stdint.h>
 #import <string.h>
 
+// Same inputs and exact equality as the former NSNumber array, without
+// allocating an NSArray and nine boxed values for every layout callback.
+typedef struct {
+    CGFloat chromeWidth, chromeHeight, imageWidth, imageHeight;
+    CGFloat scale, radius, brightness, thickness;
+    BOOL dark;
+} NPGEdgeRenderKey;
+
+static BOOL NPGEdgeRenderKeysEqual(NPGEdgeRenderKey a, NPGEdgeRenderKey b) {
+    return a.chromeWidth == b.chromeWidth && a.chromeHeight == b.chromeHeight &&
+           a.imageWidth == b.imageWidth && a.imageHeight == b.imageHeight &&
+           a.scale == b.scale && a.radius == b.radius &&
+           a.brightness == b.brightness && a.thickness == b.thickness && a.dark == b.dark;
+}
+
 @interface NPGGlassPlatterView ()
 @property(nonatomic,strong) UIView *platter;
 @property(nonatomic,strong) UIVisualEffectView *dynamicBlurView;
@@ -19,7 +34,8 @@
 @property(nonatomic) BOOL rearGlowUsesAlphaCompositing;
 @property(nonatomic,strong) CALayer *edgeShadeLayer;
 @property(nonatomic,strong) CALayer *edgeGlowLayer;
-@property(nonatomic,strong) NSArray<NSNumber *> *edgeKey;
+@property(nonatomic) NPGEdgeRenderKey edgeRenderKey;
+@property(nonatomic) BOOL hasEdgeRenderKey;
 @property(nonatomic) CGSize shadowSize;
 @property(nonatomic) CGFloat shadowCornerRadius;
 @property(nonatomic) CGFloat shadowBrightness;
@@ -237,6 +253,31 @@ static NPGEdgePixel NPGMakeEdgePixel(CGFloat dx, CGFloat dy, CGFloat qx, CGFloat
     return pixel;
 }
 
+typedef struct {
+    NPGEdgePixel pixel;
+    BOOL valid;
+} NPGColumnEdgeSample;
+
+// On a vertical straight side, qx > 0 and qy <= 0 make the signed distance
+// and normal independent of y. Cache the exact existing result per column;
+// all corner/diagonal/other pixels still use the unchanged full equation.
+static NPGEdgePixel NPGMakeColumnEdgePixel(NPGColumnEdgeSample *columns, int x,
+                                            CGFloat dx, CGFloat dy, CGFloat qx, CGFloat qy,
+                                            CGFloat radius, CGFloat widthScale, CGFloat lightScale,
+                                            BOOL dark, BOOL antialias, const CGFloat *profile,
+                                            NSInteger profileCount) {
+    if (columns && qy <= 0 && qx > 0) {
+        if (!columns[x].valid) {
+            columns[x].pixel = NPGMakeEdgePixel(dx, dy, qx, qy, radius, widthScale,
+                                                lightScale, dark, antialias, profile, profileCount);
+            columns[x].valid = YES;
+        }
+        return columns[x].pixel;
+    }
+    return NPGMakeEdgePixel(dx, dy, qx, qy, radius, widthScale,
+                            lightScale, dark, antialias, profile, profileCount);
+}
+
 @interface NPGEdgeImagePair : NSObject
 @property(nonatomic,strong) UIImage *shade;
 @property(nonatomic,strong) UIImage *glow;
@@ -374,7 +415,7 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 - (void)setGlassCornerRadius:(CGFloat)glassCornerRadius {
     if (fabs(_glassCornerRadius - glassCornerRadius) < 0.001) return;
     _glassCornerRadius = glassCornerRadius;
-    self.edgeKey = nil;
+    self.hasEdgeRenderKey = NO;
     self.shadowCornerRadius = 0;
     [self setNeedsLayout];
 }
@@ -484,7 +525,7 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
 }
 
 - (void)npg_updateEdgeAppearance {
-    self.edgeKey = nil;
+    self.hasEdgeRenderKey = NO;
     [self setNeedsLayout];
 }
 
@@ -517,6 +558,8 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     NSMutableData *glowData = [NSMutableData dataWithLength:length];
     uint8_t *shadeBytes = shadeData.mutableBytes;
     uint8_t *glowBytes = glowData.mutableBytes;
+    NPGColumnEdgeSample *columnSamples = (size_t)w <= SIZE_MAX / sizeof(*columnSamples)
+        ? calloc((size_t)w, sizeof(*columnSamples)) : NULL; // Allocation failure keeps the original exact formula.
     static const CGFloat darkProfile[] = {53,38,25,10,8,7,6,5,4,4,3,3,2,2,2,1,1};
     static const CGFloat lightProfile[] = {43,30,17,6,4,3,2,2,1,1};
     const CGFloat *profile = dark ? darkProfile : lightProfile;
@@ -578,8 +621,8 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
             if (x >= zeroStart && x < zeroEnd) continue;
             CGFloat dx = x + 0.5 - cx;
             CGFloat qx = fabs(dx) - straightHalfWidth;
-            NPGEdgePixel pixel = NPGMakeEdgePixel(dx, dy, qx, qy, radius, widthScale,
-                lightScale, dark, aa, profile, profileCount);
+            NPGEdgePixel pixel = NPGMakeColumnEdgePixel(columnSamples, x, dx, dy, qx, qy,
+                radius, widthScale, lightScale, dark, aa, profile, profileCount);
             NSUInteger off = ((NSUInteger)y * (NSUInteger)w + (NSUInteger)x) * 4;
             NPGWriteEdgePixel(pixel, shadeBytes, glowBytes, off);
             NSInteger mirrorX = horizontalPixelSymmetry ? mirrorBase - x : -1;
@@ -597,13 +640,14 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
                 if (x >= zeroStart && x < zeroEnd) continue;
                 CGFloat dx = x + 0.5 - cx;
                 CGFloat qx = fabs(dx) - straightHalfWidth;
-                NPGEdgePixel pixel = NPGMakeEdgePixel(dx, dy, qx, qy, radius, widthScale,
-                    lightScale, dark, aa, profile, profileCount);
+                NPGEdgePixel pixel = NPGMakeColumnEdgePixel(columnSamples, x, dx, dy, qx, qy,
+                    radius, widthScale, lightScale, dark, aa, profile, profileCount);
                 NSUInteger off = ((NSUInteger)y * (NSUInteger)w + (NSUInteger)x) * 4;
                 NPGWriteEdgePixel(pixel, shadeBytes, glowBytes, off);
             }
         }
     }
+    free(columnSamples);
     size_t bytesPerRow = (size_t)w * 4;
     CGContextRef shadeContext = CGBitmapContextCreate(shadeBytes, w, h, 8, bytesPerRow, space,
         kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
@@ -632,15 +676,17 @@ static NPGEdgeImagePair *NPGCachedEdgeImages(CGSize size, CGRect body, CGFloat r
     if (!CGRectEqualToRect(self.edgeGlowLayer.frame, frame)) self.edgeGlowLayer.frame = frame;
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     CGFloat brightness = self.edgeBrightness, thickness = self.edgeThickness;
-    NSArray *key = @[@(chrome.size.width), @(chrome.size.height), @(frame.size.width), @(frame.size.height), @(scale), @(dark), @(radius), @(brightness), @(thickness)];
-    if ([key isEqual:self.edgeKey]) return;
+    NPGEdgeRenderKey key = {chrome.size.width, chrome.size.height, frame.size.width, frame.size.height,
+                            scale, radius, brightness, thickness, dark};
+    if (self.hasEdgeRenderKey && NPGEdgeRenderKeysEqual(key, self.edgeRenderKey)) return;
     CGRect body = CGRectOffset(CGRectInset(chrome, kBodyInset, kBodyInset), -frame.origin.x, -frame.origin.y);
     NPGEdgeImagePair *images = NPGCachedEdgeImages(frame.size, body, radius, scale, dark, brightness, thickness);
     if (!images.shade.CGImage || !images.glow.CGImage) return;
     self.edgeShadeLayer.contentsScale = scale; self.edgeGlowLayer.contentsScale = scale;
     self.edgeShadeLayer.contents = (__bridge id)images.shade.CGImage;
     self.edgeGlowLayer.contents = (__bridge id)images.glow.CGImage;
-    self.edgeKey = key;
+    self.edgeRenderKey = key;
+    self.hasEdgeRenderKey = YES;
 }
 
 - (void)npg_updateShadow {

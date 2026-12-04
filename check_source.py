@@ -29,7 +29,7 @@ assert 'CGFloat maskAlpha = self.blurOpacity;' in npg
 assert '_dynamicBlurView.alpha = 1.0' in npg
 assert 'blurOpacity * 0.50' not in npg and '50% of BlurOpacityPercent' not in (root / 'README.md').read_text()
 assert '[platterHost convertRect:platterHost.bounds toView:parent]' in src
-assert 'Version: 0.2.2' in control.splitlines()
+assert 'Version: 0.2.3' in control.splitlines()
 assert 'valueForKey:@"_specifiers"' in prefs_controller
 assert 'setValue:specifiers forKey:@"_specifiers"]' in prefs_controller
 assert '_specifiers' not in prefs_header
@@ -82,7 +82,14 @@ assert 'NPGFillFlatEdgeSpan' in npg and 'zeroStart && x < zeroEnd' in npg
 assert 'NPGWriteEdgePixel(pixel, shadeBytes, glowBytes, off)' in npg
 assert 'mirrorBase - x' in npg and 'doubledCenterX == (CGFloat)w' in npg
 assert '%.17g:%.17g:%.17g' in npg
-assert 'self.edgeKey = key' in npg and 'self.edgeShadeLayer.contents' in npg
+assert 'NPGEdgeRenderKey edgeRenderKey' in npg
+assert 'NPGEdgeRenderKeysEqual(key, self.edgeRenderKey)' in npg
+assert 'self.hasEdgeRenderKey = YES;' in npg
+assert 'NPGMakeColumnEdgePixel(columnSamples, x, dx, dy, qx, qy,' in npg
+assert npg.count('NPGMakeColumnEdgePixel(columnSamples, x, dx, dy, qx, qy,') == 2
+assert 'if (columns && qy <= 0 && qx > 0)' in npg
+assert 'free(columnSamples);' in npg
+assert 'self.edgeShadeLayer.contents' in npg
 assert '0.50 + thickness' in npg
 assert 'CGFloat nx = 0, ny = dy < 0 ? -1 : 1' in npg
 assert 'NPGFixedEdgeImage' not in npg and 'CAShapeLayer' not in npg
@@ -120,7 +127,7 @@ assert 'if (liveActivity || banner) return view.superview == platter;' in src
 assert 'PLPlatterView' in src and 'MTMaterialLayer' in src and 'platters' in src
 assert 'UIAlertController' not in src and 'NCBadgedIconView' not in src
 assert filter_data['Filter']['Bundles'] == ['com.apple.springboard']
-assert 'Version: 0.2.2' in control.splitlines() and 'Architecture: iphoneos-arm' in control
+assert 'Version: 0.2.3' in control.splitlines() and 'Architecture: iphoneos-arm' in control
 
 # Button integration is separate from the existing card-material route.
 actions = (root / 'NPGActionGlass.m').read_text()
@@ -152,7 +159,7 @@ assert 'glass.userInteractionEnabled = NO' in actions and 'glass.accessibilityEl
 assert 'layer.mask == state.transparentMask' in actions and 'layer.mask = state.originalMask' in actions
 assert 'if (*original) return;' in actions and 'method_getNumberOfArguments(method) != 2' in actions
 workflow = (root / '.github/workflows/build.yml').read_text()
-assert 'notification-platter-glass-0.2.2-' in workflow
+assert 'notification-platter-glass-0.2.3-' in workflow
 assert "options:\n          - both\n          - arm64e\n          - arm64" in workflow
 assert "inputs.architecture == 'arm64e'" in workflow and "'arm64e'" in workflow
 assert 'runs-on: macos-15-intel' in workflow
@@ -202,7 +209,7 @@ layout_entry = plistlib.loads((root / 'layout/Library/PreferenceLoader/Preferenc
 assert layout_entry == entry
 info = plistlib.loads((root / 'Prefs/Info.plist').read_bytes())
 assert info['CFBundleExecutable'] == 'NotificationPlatterGlassPrefs'
-assert info['CFBundleShortVersionString'] == info['CFBundleVersion'] == '0.2.2'
+assert info['CFBundleShortVersionString'] == info['CFBundleVersion'] == '0.2.3'
 assert 'ARCHS ?= arm64e' in makefile and 'roothide' in (root / '.github/workflows/build.yml').read_text()
 assert 'Author: Ning' in control and 'Maintainer: Ning' in control
 # The new hosts reuse the unchanged renderer without broadening nested materials.
@@ -240,4 +247,11 @@ assert 'if (summary.window && NPGIsSummaryPlatter(summary)) [summary setNeedsLay
 assert '!NPGIsSummaryPlatter(platter)' in src
 assert (root / 'tests/hierarchy_scope.py').is_file()
 assert (root / 'tests/hierarchy_standins.m').is_file()
+assert (root / 'tests/performance_equivalence.py').is_file()
+assert (root / 'tests/performance_pixels.py').is_file()
+assert (root / 'tests/fixtures/edge_022_reference.txt').is_file()
+assert 'FIXTURE_SHA = \'8f3ed93c56ead6fb0dee33845c491b3e898d25db6bdc28c0e10abe9cab53fc03\'' in (root / 'tests/performance_pixels.py').read_text()
+assert 'NPGMakeColumnEdgePixel' in npg and 'free(columnSamples);' in npg
+assert 'python3 tests/performance_pixels.py --require-columns' in workflow
+assert 'python3 tests/performance_equivalence.py' in workflow
 print('blur selector, RootHide package, and scoped host source checks passed')
