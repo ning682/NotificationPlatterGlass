@@ -1,6 +1,10 @@
-# NotificationPlatterGlass 0.2
-
+# NotificationPlatterGlass 0.2.1
 Stable rollback baseline: 0.2 retains the 0.1.44-2 appearance, including both dark rim bands and the dark-mode rear-card fix. The preferences controller avoids a direct link to `PSListController._specifiers`; package verification checks the settings bundle, resources, and target Mach-O slice.
+
+0.2.1 scoped additions (the original 0.2 stable rollback remains unchanged):
+- Lock-screen flashlight/camera: restrict to `CSQuickActionsView` → `CSQuickActionsButton` and the two observed orb identifiers. Replace only the unique standalone `UIVisualEffectView`, using its own bounds/center/transform in its actual parent, not the 86pt hit target. Keep the sibling glyph, touch targets, native selected/pressed feedback and restoration; ambiguous trees remain native.
+- Focus notification summary: target `NCNotificationSummaryPlatterContainingView` → `NCNotificationSummaryPlatterView` in the notification list. Replace only the summary's direct `MTMaterialView`, using the summary's own bounds, not the larger surrounding notification card; nested content materials stay native. Existing card rendering, blur/edge parameters and rear-card appearance are unchanged.
+- `python3 tests/hierarchy_scope.py` executes the extracted production hierarchy predicates with Linux Objective-C stand-ins. It does not emulate UIKit rendering/animation or verify device functionality. On-device light/dark appearance, state changes, long presses, removal/reuse and Focus toggling still need testing.
 
 Notification-card glass for iOS 17.2.1, packaged for arm64 rootless and arm64e RootHide.
 

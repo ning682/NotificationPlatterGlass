@@ -39,6 +39,8 @@ static const CFTimeInterval NPGMaterialRescanInterval = 1.50;
 static const CFTimeInterval NPGPlatterScanScheduleInterval = 1.00;
 static IMP NPGOrigPlatterLayout;
 static IMP NPGOrigPlatterDidMove;
+static IMP NPGOrigSummaryLayout;
+static IMP NPGOrigSummaryDidMove;
 static IMP NPGOrigMaterialLayout;
 static IMP NPGOrigHostingLayout;
 static IMP NPGOrigStackListLayout;
@@ -110,7 +112,28 @@ static BOOL NPGIsBannerPlatter(UIView *platter) {
            NPGHasClassInAncestors(platter, @"NCNotificationShortLookView");
 }
 
+// Focus summaries use a separate 63pt platter inside a taller notification
+// container. Match its own host, never the enclosing 104pt notification card.
+static BOOL NPGIsSummaryPlatter(UIView *platter) {
+    return [NSStringFromClass(platter.class) isEqualToString:@"NCNotificationSummaryPlatterView"] &&
+           NPGHasClassInAncestors(platter, @"NCNotificationSummaryPlatterContainingView") &&
+           NPGHasClassInAncestors(platter, @"NCNotificationListView");
+}
+
+static UIView *NPGMaterialPlatterHost(UIView *material) {
+    for (UIView *node = material.superview; node; node = node.superview) {
+        NSString *name = NSStringFromClass(node.class);
+        if ([name isEqualToString:@"NCNotificationSummaryPlatterView"]) return node;
+        if ([name isEqualToString:@"PLPlatterView"]) return node;
+    }
+    return nil;
+}
+
 static BOOL NPGIsTargetPlatter(UIView *platter) {
+    // Do not classify a summary as an ordinary ShortLook/Live Activity: their
+    // surrounding ancestors can also be present, but stack dimming is separate.
+    if ([NSStringFromClass(platter.class) isEqualToString:@"NCNotificationSummaryPlatterView"])
+        return NPGIsSummaryPlatter(platter);
     return NPGIsShortLookNotificationPlatter(platter) ||
            NPGIsLiveActivityPlatter(platter) ||
            NPGIsBannerPlatter(platter);
@@ -118,8 +141,10 @@ static BOOL NPGIsTargetPlatter(UIView *platter) {
 
 static BOOL NPGIsTargetMaterial(UIView *view) {
     if (![NSStringFromClass(view.class) isEqualToString:@"MTMaterialView"]) return NO;
-    UIView *platter = NPGAncestorWithClass(view, @"PLPlatterView");
+    UIView *platter = NPGMaterialPlatterHost(view);
     if (!platter) return NO;
+    if ([NSStringFromClass(platter.class) isEqualToString:@"NCNotificationSummaryPlatterView"])
+        return platter.window && NPGIsSummaryPlatter(platter) && view.superview == platter;
     BOOL liveActivity = NPGIsLiveActivityPlatter(platter);
     BOOL banner = NPGIsBannerPlatter(platter);
     BOOL shortLook = NPGIsShortLookNotificationPlatter(platter);
@@ -262,7 +287,8 @@ static void NPGUntrackStackOverlay(NPGGlassPlatterView *overlay) {
 
 static void NPGTrackStackOverlay(UIView *material, UIView *platter, NPGGlassPlatterView *overlay) {
     UIView *cell = nil;
-    if (NPGStackListClass && NPGIsShortLookNotificationPlatter(platter) &&
+    if (NPGStackListClass && !NPGIsSummaryPlatter(platter) &&
+        NPGIsShortLookNotificationPlatter(platter) &&
         !NPGIsPotentialLiveActivityPlatter(platter))
         cell = NPGAncestorWithClass(platter, @"NCNotificationListCell");
     UIView *list = NPGStackListForCell(cell);
@@ -306,8 +332,9 @@ static void NPGUpdateMaterial(UIView *material) {
     NPGGlassPlatterView *overlay = objc_getAssociatedObject(material, NPGOverlayKey);
     if (overlay && overlay.superview == parent && material.hidden &&
         [objc_getAssociatedObject(material, NPGMaterialValidatedKey) boolValue]) {
-        UIView *host = NPGAncestorWithClass(material, @"PLPlatterView");
+        UIView *host = NPGMaterialPlatterHost(material);
         BOOL confirmedShortLook = host &&
+            [NSStringFromClass(host.class) isEqualToString:@"PLPlatterView"] &&
             NPGHasClassInAncestors(host, @"NCNotificationShortLookView") &&
             NPGHasClassInAncestors(host, @"NCNotificationListCell");
         if (confirmedShortLook) {
@@ -336,7 +363,7 @@ static void NPGUpdateMaterial(UIView *material) {
         overlay = nil;
     }
     if ([objc_getAssociatedObject(material, NPGInstallingKey) boolValue]) return;
-    UIView *platterHost = NPGAncestorWithClass(material, @"PLPlatterView");
+    UIView *platterHost = NPGMaterialPlatterHost(material);
     CGRect overlayFrame = platterHost
         ? [platterHost convertRect:platterHost.bounds toView:parent]
         : [material convertRect:material.bounds toView:parent];
@@ -355,7 +382,7 @@ static void NPGUpdateMaterial(UIView *material) {
     }
     objc_setAssociatedObject(material, NPGInstallingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (platterHost == nil) {
-        platterHost = NPGAncestorWithClass(material, @"PLPlatterView");
+        platterHost = NPGMaterialPlatterHost(material);
         if (platterHost == nil) platterHost = parent;
     }
     if (overlay == nil) {
@@ -463,6 +490,22 @@ static void NPGPlatterDidMove(id self, SEL cmd) {
     } else NPGRestorePlatterCache(platter);
 }
 
+static void NPGSummaryLayout(id self, SEL cmd) {
+    if (NPGOrigSummaryLayout) ((void (*)(id, SEL))NPGOrigSummaryLayout)(self, cmd);
+    UIView *summary = (UIView *)self;
+    if (summary.window && NPGIsSummaryPlatter(summary)) NPGVisitMaterials(summary, NO);
+    else NPGRestorePlatterCache(summary);
+}
+
+static void NPGSummaryDidMove(id self, SEL cmd) {
+    if (NPGOrigSummaryDidMove) ((void (*)(id, SEL))NPGOrigSummaryDidMove)(self, cmd);
+    UIView *summary = (UIView *)self;
+    // Do not insert into UIKit's didMoveToWindow traversal. First layout owns
+    // installation; leaving the window restores only this summary's material.
+    if (summary.window && NPGIsSummaryPlatter(summary)) [summary setNeedsLayout];
+    else NPGRestorePlatterCache(summary);
+}
+
 static void NPGScanHostingTree(UIView *root) {
     if ([NSStringFromClass(root.class) isEqualToString:@"PLPlatterView"]) {
         UIView *platter = root;
@@ -486,7 +529,7 @@ static void NPGHostingLayout(id self, SEL cmd) {
 static void NPGMaterialLayout(id self, SEL cmd) {
     if (NPGOrigMaterialLayout) ((void (*)(id, SEL))NPGOrigMaterialLayout)(self, cmd);
     UIView *material = (UIView *)self;
-    UIView *platter = NPGAncestorWithClass(material, @"PLPlatterView");
+    UIView *platter = NPGMaterialPlatterHost(material);
     if (!platter) return;
     // Existing overlays need geometry/z-order refresh. New candidates are
     // inspected only inside a confirmed notification platter.
@@ -500,6 +543,7 @@ static void NPGStackListLayout(id self, SEL cmd) {
 }
 
 static BOOL NPGInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original) {
+    if (*original) return YES; // Retrying a late class must never capture our own hook.
     Method method = class_getInstanceMethod(cls, selector);
     if (method == NULL) return NO;
     const char *types = method_getTypeEncoding(method);
@@ -512,6 +556,18 @@ static BOOL NPGInstallMethod(Class cls, SEL selector, IMP replacement, IMP *orig
     if (own == NULL) return NO;
     *original = method_setImplementation(own, replacement);
     return *original != replacement;
+}
+
+static void NPGInstallSummaryHooks(unsigned retries) {
+    Class cls = objc_lookUpClass("NCNotificationSummaryPlatterView");
+    if (cls && [cls isSubclassOfClass:UIView.class]) {
+        NPGInstallMethod(cls, @selector(layoutSubviews), (IMP)NPGSummaryLayout, &NPGOrigSummaryLayout);
+        NPGInstallMethod(cls, @selector(didMoveToWindow), (IMP)NPGSummaryDidMove, &NPGOrigSummaryDidMove);
+        return;
+    }
+    if (retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        NPGInstallSummaryHooks(retries - 1);
+    });
 }
 
 __attribute__((constructor)) static void NPGInit(void) {
@@ -547,5 +603,10 @@ __attribute__((constructor)) static void NPGInit(void) {
         Class materialClass = objc_getClass("MTMaterialView");
         if (materialClass != Nil && !materialLayoutInstalled)
             materialLayoutInstalled = NPGInstallMethod(materialClass, @selector(layoutSubviews), (IMP)NPGMaterialLayout, &NPGOrigMaterialLayout);
+        static dispatch_once_t summaryOnce;
+        dispatch_once(&summaryOnce, ^{
+            if (NSThread.isMainThread) NPGInstallSummaryHooks(12);
+            else dispatch_async(dispatch_get_main_queue(), ^{ NPGInstallSummaryHooks(12); });
+        });
     }
 }

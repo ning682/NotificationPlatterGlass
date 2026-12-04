@@ -10,7 +10,7 @@
 // Only replace the named background view of known notification controls. The
 // original material, labels, glyphs, and event targets remain in their hierarchy.
 typedef NS_ENUM(NSUInteger, NPGActionKind) {
-    NPGActionNone, NPGActionSwipe, NPGActionToggle, NPGActionClearAll
+    NPGActionNone, NPGActionSwipe, NPGActionToggle, NPGActionClearAll, NPGActionQuickAction
 };
 
 @interface NPGActionGlassState : NSObject
@@ -79,6 +79,25 @@ static BOOL NPGActionContainsForegroundGraphic(UIView *view) {
     return NO;
 }
 
+// The supplied quick-action trees have an 86pt hit target, but the actual
+// circular backdrop lives in a smaller plain UIView. Never replace that wrapper
+// (it also owns the glyph), and never use the hit-target frame as glass bounds.
+static UIView *NPGActionQuickBackground(UIView *control) {
+    UIView *match = nil;
+    for (UIView *child in control.subviews) {
+        NSArray<UIView *> *candidates = nil;
+        if ([child isKindOfClass:UIVisualEffectView.class]) candidates = @[child];
+        else if (NPGActionIsClass(child, "UIView")) candidates = child.subviews;
+        for (UIView *candidate in candidates) {
+            if (![candidate isKindOfClass:UIVisualEffectView.class]) continue;
+            if (NPGActionContainsForegroundGraphic(candidate)) return nil;
+            if (match) return nil; // Multiple effects: preserve the native layout.
+            match = candidate;
+        }
+    }
+    return match;
+}
+
 static CGFloat NPGActionReadRadius(UIView *view, const char *name) {
     SEL sel = sel_registerName(name);
     Method method = class_getInstanceMethod(object_getClass(view), sel);
@@ -90,6 +109,16 @@ static CGFloat NPGActionReadRadius(UIView *view, const char *name) {
 }
 
 static NPGActionKind NPGActionKindForControl(UIView *control) {
+    if (NPGActionIsClass(control, "CSQuickActionsButton")) {
+        NSString *identifier = control.accessibilityIdentifier;
+        BOOL namedButton = [identifier isEqualToString:@"flashlight-orb-button"] ||
+                           [identifier isEqualToString:@"camera-orb-button"];
+        // Keep the system's active flashlight and press-feedback appearance.
+        UIControl *button = (UIControl *)control;
+        return namedButton && NPGActionAncestor(control, "CSQuickActionsView") &&
+               !button.selected && !button.highlighted
+            ? NPGActionQuickAction : NPGActionNone;
+    }
     if (NPGActionIsClass(control, "PLPlatterActionButton")) {
         UIView *buttons = NPGActionAncestor(control, "PLPlatterActionButtonsView");
         UIView *presenter = NPGActionAncestor(buttons, "PLActionButtonsPresentingView");
@@ -118,6 +147,7 @@ static NPGActionKind NPGActionKindForControl(UIView *control) {
 
 static UIView *NPGActionBackground(UIView *control, NPGActionKind kind) {
     if (kind == NPGActionNone) return nil;
+    if (kind == NPGActionQuickAction) return NPGActionQuickBackground(control);
     UIView *material = NPGActionReadView(control, kind == NPGActionSwipe ? "backgroundView" : "backgroundMaterialView");
     if (material == nil && kind != NPGActionSwipe) material = NPGActionReadView(control, "_backgroundMaterialView");
     // In the observed iOS 17.2.1 NCToggleControl tree, the MTMaterialView is
@@ -193,6 +223,7 @@ static void NPGUpdateActionGlass(UIView *control) {
     CGRect bounds = material != nil ? material.bounds : CGRectZero;
     CGFloat w = CGRectGetWidth(bounds), h = CGRectGetHeight(bounds);
     if (!isfinite(w) || !isfinite(h) || w <= 2 || h <= 2) material = nil;
+    UIView *parent = material.superview;
     if (material == nil && state == nil) return;
     if (state == nil) {
         state = [NPGActionGlassState new];
@@ -214,7 +245,7 @@ static void NPGUpdateActionGlass(UIView *control) {
         }
         NPGGlassPlatterView *glass = state.glass;
         CGFloat shortSide = MIN(w, h);
-        CGFloat radius = material.layer.cornerRadius;
+        CGFloat radius = kind == NPGActionQuickAction ? shortSide * 0.5 : material.layer.cornerRadius;
         if (!(radius > 0 && isfinite(radius)) && kind != NPGActionClearAll)
             radius = NPGActionReadRadius(control, kind == NPGActionSwipe ? "cornerRadius" : "_cornerRadius");
         if (!(radius > 0 && isfinite(radius))) radius = control.layer.cornerRadius;
@@ -229,12 +260,12 @@ static void NPGUpdateActionGlass(UIView *control) {
         if (glass.hidden != material.hidden) glass.hidden = material.hidden;
         if (fabs(glass.alpha - material.alpha) > 0.001) glass.alpha = material.alpha;
         if (glass.layer.zPosition != material.layer.zPosition) glass.layer.zPosition = material.layer.zPosition;
-        NSArray<UIView *> *siblings = control.subviews;
+        NSArray<UIView *> *siblings = parent.subviews;
         NSUInteger nativeIndex = [siblings indexOfObjectIdenticalTo:material];
         NSUInteger glassIndex = [siblings indexOfObjectIdenticalTo:glass];
         if (nativeIndex != NSNotFound && (glassIndex == NSNotFound || glassIndex + 1 != nativeIndex))
-            [control insertSubview:glass belowSubview:material];
-        if (glass.superview == control && material.layer.mask != state.transparentMask) {
+            [parent insertSubview:glass belowSubview:material];
+        if (glass.superview == parent && material.layer.mask != state.transparentMask) {
             state.originalMask = material.layer.mask;
             material.layer.mask = state.transparentMask;
         }
@@ -268,6 +299,7 @@ static void NPGActionAfterMove(UIView *control) {
 NPG_DEFINE_ACTION_HOOKS(NPGSwipe)
 NPG_DEFINE_ACTION_HOOKS(NPGToggle)
 NPG_DEFINE_ACTION_HOOKS(NPGClearAll)
+NPG_DEFINE_ACTION_HOOKS(NPGQuickAction)
 #undef NPG_DEFINE_ACTION_HOOKS
 
 static void NPGActionInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original) {
@@ -287,6 +319,32 @@ static void NPGActionInstallMethod(Class cls, SEL selector, IMP replacement, IMP
     if (!class_addMethod(cls, selector, replacement, types)) *original = method_setImplementation(method, replacement);
 }
 
+static IMP NPGQuickOriginalSelected, NPGQuickOriginalHighlighted;
+static void NPGQuickSetSelected(id self, SEL cmd, BOOL value) {
+    ((void (*)(id, SEL, BOOL))NPGQuickOriginalSelected)(self, cmd, value);
+    NPGUpdateActionGlass(self);
+}
+static void NPGQuickSetHighlighted(id self, SEL cmd, BOOL value) {
+    ((void (*)(id, SEL, BOOL))NPGQuickOriginalHighlighted)(self, cmd, value);
+    NPGUpdateActionGlass(self);
+}
+
+static void NPGQuickInstallStateMethod(Class cls, SEL selector, IMP replacement, IMP *original) {
+    if (*original) return;
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method || method_getNumberOfArguments(method) != 3) return;
+    char result[8] = {0}, value[8] = {0};
+    method_getReturnType(method, result, sizeof(result));
+    method_getArgumentType(method, 2, value, sizeof(value));
+    if (strcmp(result, "v") || strcmp(value, @encode(BOOL))) return;
+    IMP prior = method_getImplementation(method);
+    const char *types = method_getTypeEncoding(method);
+    if (!prior || prior == replacement || !types) return;
+    *original = prior;
+    if (!class_addMethod(cls, selector, replacement, types))
+        *original = method_setImplementation(method, replacement);
+}
+
 static void NPGActionInstallAvailable(unsigned retries) {
     const struct {
         const char *name;
@@ -296,6 +354,7 @@ static void NPGActionInstallAvailable(unsigned retries) {
         {"PLPlatterActionButton", (IMP)NPGSwipeLayout, (IMP)NPGSwipeMove, &NPGSwipeOriginalLayout, &NPGSwipeOriginalMove},
         {"NCToggleControl", (IMP)NPGToggleLayout, (IMP)NPGToggleMove, &NPGToggleOriginalLayout, &NPGToggleOriginalMove},
         {"NCClickInteractionPresentedControl", (IMP)NPGClearAllLayout, (IMP)NPGClearAllMove, &NPGClearAllOriginalLayout, &NPGClearAllOriginalMove},
+        {"CSQuickActionsButton", (IMP)NPGQuickActionLayout, (IMP)NPGQuickActionMove, &NPGQuickActionOriginalLayout, &NPGQuickActionOriginalMove},
     };
     BOOL missing = NO;
     for (NSUInteger i = 0; i < sizeof(hooks) / sizeof(hooks[0]); ++i) {
@@ -304,6 +363,10 @@ static void NPGActionInstallAvailable(unsigned retries) {
         if (![cls isSubclassOfClass:UIControl.class]) continue;
         NPGActionInstallMethod(cls, @selector(layoutSubviews), hooks[i].layout, hooks[i].originalLayout);
         NPGActionInstallMethod(cls, @selector(didMoveToWindow), hooks[i].move, hooks[i].originalMove);
+        if (strcmp(hooks[i].name, "CSQuickActionsButton") == 0) {
+            NPGQuickInstallStateMethod(cls, @selector(setSelected:), (IMP)NPGQuickSetSelected, &NPGQuickOriginalSelected);
+            NPGQuickInstallStateMethod(cls, @selector(setHighlighted:), (IMP)NPGQuickSetHighlighted, &NPGQuickOriginalHighlighted);
+        }
     }
     if (missing && retries) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
