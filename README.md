@@ -1,4 +1,7 @@
-# NotificationPlatterGlass 0.2.1
+# NotificationPlatterGlass 0.2.2
+
+0.2.2 keeps the lock-screen flashlight/camera glass attached while highlighted or selected, including long presses on an active flashlight. The original state setters and shared parent geometry continue to handle the glyph, interaction and native button animation. Both identifiers and all selected/highlighted combinations are covered by the extracted production hierarchy tests; actual UIKit animation and appearance still need on-device verification.
+
 Stable rollback baseline: 0.2 retains the 0.1.44-2 appearance, including both dark rim bands and the dark-mode rear-card fix. The preferences controller avoids a direct link to `PSListController._specifiers`; package verification checks the settings bundle, resources, and target Mach-O slice.
 
 0.2.1 scoped additions (the original 0.2 stable rollback remains unchanged):

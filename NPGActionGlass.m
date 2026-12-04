@@ -113,10 +113,9 @@ static NPGActionKind NPGActionKindForControl(UIView *control) {
         NSString *identifier = control.accessibilityIdentifier;
         BOOL namedButton = [identifier isEqualToString:@"flashlight-orb-button"] ||
                            [identifier isEqualToString:@"camera-orb-button"];
-        // Keep the system's active flashlight and press-feedback appearance.
-        UIControl *button = (UIControl *)control;
-        return namedButton && NPGActionAncestor(control, "CSQuickActionsView") &&
-               !button.selected && !button.highlighted
+        // Pressed/selected are native foreground states, not reasons to detach
+        // the glass. Its sibling placement keeps the wrapper's native animation.
+        return namedButton && NPGActionAncestor(control, "CSQuickActionsView")
             ? NPGActionQuickAction : NPGActionNone;
     }
     if (NPGActionIsClass(control, "PLPlatterActionButton")) {

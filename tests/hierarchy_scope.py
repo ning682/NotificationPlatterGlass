@@ -47,13 +47,23 @@ int main(void) {
     CHECK(NPGActionBackground(button, NPGActionNone) == nil);
     button.accessibilityIdentifier = @"flashlight-orb-button";
     CHECK(NPGActionKindForControl(button) == NPGActionQuickAction);
-    ((UIControl *)button).selected = YES;
-    CHECK(NPGActionKindForControl(button) == NPGActionNone);
+    // Both known buttons retain the same native material target across every
+    // selected/highlighted combination, including a pressed active flashlight.
+    for (NSString *identifier in @[@"camera-orb-button", @"flashlight-orb-button"]) {
+        button.accessibilityIdentifier = identifier;
+        for (unsigned selected = 0; selected < 2; ++selected) {
+            for (unsigned highlighted = 0; highlighted < 2; ++highlighted) {
+                ((UIControl *)button).selected = selected;
+                ((UIControl *)button).highlighted = highlighted;
+                NPGActionKind kind = NPGActionKindForControl(button);
+                CHECK(kind == NPGActionQuickAction);
+                CHECK(NPGActionBackground(button, kind) == effect);
+                CHECK(effect.superview == wrapper);
+            }
+        }
+    }
     ((UIControl *)button).selected = NO;
-    ((UIControl *)button).highlighted = YES;
-    CHECK(NPGActionKindForControl(button) == NPGActionNone);
     ((UIControl *)button).highlighted = NO;
-    CHECK(NPGActionKindForControl(button) == NPGActionQuickAction);
     button.accessibilityIdentifier = @"unrelated-button";
     CHECK(NPGActionKindForControl(button) == NPGActionNone);
     button.accessibilityIdentifier = @"camera-orb-button";

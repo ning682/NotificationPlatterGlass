@@ -29,7 +29,7 @@ assert 'CGFloat maskAlpha = self.blurOpacity;' in npg
 assert '_dynamicBlurView.alpha = 1.0' in npg
 assert 'blurOpacity * 0.50' not in npg and '50% of BlurOpacityPercent' not in (root / 'README.md').read_text()
 assert '[platterHost convertRect:platterHost.bounds toView:parent]' in src
-assert 'Version: 0.2.1' in control.splitlines()
+assert 'Version: 0.2.2' in control.splitlines()
 assert 'valueForKey:@"_specifiers"' in prefs_controller
 assert 'setValue:specifiers forKey:@"_specifiers"]' in prefs_controller
 assert '_specifiers' not in prefs_header
@@ -120,7 +120,7 @@ assert 'if (liveActivity || banner) return view.superview == platter;' in src
 assert 'PLPlatterView' in src and 'MTMaterialLayer' in src and 'platters' in src
 assert 'UIAlertController' not in src and 'NCBadgedIconView' not in src
 assert filter_data['Filter']['Bundles'] == ['com.apple.springboard']
-assert 'Version: 0.2.1' in control.splitlines() and 'Architecture: iphoneos-arm' in control
+assert 'Version: 0.2.2' in control.splitlines() and 'Architecture: iphoneos-arm' in control
 
 # Button integration is separate from the existing card-material route.
 actions = (root / 'NPGActionGlass.m').read_text()
@@ -152,7 +152,7 @@ assert 'glass.userInteractionEnabled = NO' in actions and 'glass.accessibilityEl
 assert 'layer.mask == state.transparentMask' in actions and 'layer.mask = state.originalMask' in actions
 assert 'if (*original) return;' in actions and 'method_getNumberOfArguments(method) != 2' in actions
 workflow = (root / '.github/workflows/build.yml').read_text()
-assert 'notification-platter-glass-0.2.1-' in workflow
+assert 'notification-platter-glass-0.2.2-' in workflow
 assert "options:\n          - both\n          - arm64e\n          - arm64" in workflow
 assert "inputs.architecture == 'arm64e'" in workflow and "'arm64e'" in workflow
 assert 'runs-on: macos-15-intel' in workflow
@@ -202,14 +202,23 @@ layout_entry = plistlib.loads((root / 'layout/Library/PreferenceLoader/Preferenc
 assert layout_entry == entry
 info = plistlib.loads((root / 'Prefs/Info.plist').read_bytes())
 assert info['CFBundleExecutable'] == 'NotificationPlatterGlassPrefs'
-assert info['CFBundleShortVersionString'] == info['CFBundleVersion'] == '0.2.1'
+assert info['CFBundleShortVersionString'] == info['CFBundleVersion'] == '0.2.2'
 assert 'ARCHS ?= arm64e' in makefile and 'roothide' in (root / '.github/workflows/build.yml').read_text()
 assert 'Author: Ning' in control and 'Maintainer: Ning' in control
 # The new hosts reuse the unchanged renderer without broadening nested materials.
 for token in ('CSQuickActionsButton', 'CSQuickActionsView', 'camera-orb-button',
               'flashlight-orb-button', 'NPGActionQuickBackground', 'NPGActionQuickAction'):
     assert token in actions, token
-assert '!button.selected && !button.highlighted' in actions
+kind_selector = actions[actions.index('static NPGActionKind NPGActionKindForControl('):
+                        actions.index('static UIView *NPGActionBackground(')]
+assert '.selected' not in kind_selector and '.highlighted' not in kind_selector
+assert 'return namedButton && NPGActionAncestor(control, "CSQuickActionsView")' in kind_selector
+# Existing callbacks still run the original setter before refreshing the glass.
+for name, original in (('NPGQuickSetSelected', 'NPGQuickOriginalSelected'),
+                       ('NPGQuickSetHighlighted', 'NPGQuickOriginalHighlighted')):
+    start = actions.index('static void ' + name + '(')
+    callback = actions[start:actions.index('\n}', start)]
+    assert callback.index('))' + original + ')') < callback.index('NPGUpdateActionGlass(self);')
 assert 'NPGQuickInstallStateMethod(cls, @selector(setSelected:)' in actions
 assert 'NPGQuickInstallStateMethod(cls, @selector(setHighlighted:)' in actions
 assert 'method_getNumberOfArguments(method) != 3' in actions
