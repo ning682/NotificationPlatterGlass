@@ -24,12 +24,13 @@ for value in ('UIVisualEffectView', 'UIBlurEffect', 'UIBlurEffectStyleSystemChro
     assert value in npg, value
 assert 'NPGReadBlurIntensity' in npg and 'NPGReadBlurOpacity' in npg
 assert 'kNPGBlurOpacityKey' in npg and 'BlurOpacityPercent' in npg
-assert '_dynamicBlurView.maskView = _blurOpacityMaskView' in npg
+assert 'NPGReloadPreferencesCache' in npg and 'gNPGLivePlatters' in npg
+assert 'maskAlpha >= 0.999' in npg and 'nextIntensity >= 0.999' in npg
 assert 'CGFloat maskAlpha = self.blurOpacity;' in npg
 assert '_dynamicBlurView.alpha = 1.0' in npg
 assert 'blurOpacity * 0.50' not in npg and '50% of BlurOpacityPercent' not in (root / 'README.md').read_text()
 assert '[platterHost convertRect:platterHost.bounds toView:parent]' in src
-assert 'Version: 0.2.3' in control.splitlines()
+assert 'Version: 0.2.5' in control.splitlines()
 assert 'valueForKey:@"_specifiers"' in prefs_controller
 assert 'setValue:specifiers forKey:@"_specifiers"]' in prefs_controller
 assert '_specifiers' not in prefs_header
@@ -102,7 +103,7 @@ assert 'Regular（固定）' in (root / 'README.md').read_text()
 assert 'self.backgroundColor = UIColor.clearColor' in npg
 assert 'NPGGlassPlatterView.m' in makefile and 'QuartzCore' in makefile
 assert 'glassCornerRadius' in header
-assert 'material.hidden = NO' in src  # restored only when the target hierarchy is left
+assert 'originalHidden.boolValue' in src
 assert 'material.hidden = YES' in src  # original system material stays hidden while plugin blur is active
 assert 'materialIndex + 1' in src and 'overlayIndex' in src
 assert 'native material stays hidden' in (root / 'README.md').read_text() or 'native material' not in (root / 'README.md').read_text()
@@ -110,24 +111,22 @@ assert 'CGRect overlayFrame = platterHost' in src
 assert '[material convertRect:material.bounds toView:parent]' in src
 assert 'radius = platterHost.layer.cornerRadius' in src
 assert 'NCNotificationShortLookView' in src and 'NCNotificationListCell' in src
-assert 'NPGIsLiveActivityPlatter' in src and 'NPGIsTargetPlatter' in src
+assert 'NPGIsPotentialLiveActivityPlatter' in src and 'NPGIsTargetPlatter' in src
 assert 'NCNotificationListSupplementaryHostingView' in src
 assert 'PLPlatterCustomContentView' in src and 'CSActivityItemContentView' in src
 assert 'NPGFindLiveActivityContent' in src
 assert 'NPGContainsLiveActivityContent' in src
 assert 'hasCustomContent && hasActivityContent' in src
-assert 'NPGIsShortLookNotificationPlatter(platter)' in src
-assert 'NPGIsBannerPlatter(platter)' in src
-assert 'NCDimmableView' in src and 'SBNotificationPresentableViewController' in src
-assert 'NCNotificationShortLookViewController' in src
-assert 'return view.superview == platter;' in src
+assert 'confirmedFastHost' in src
+assert 'NCDimmableView' in src
+assert 'return YES;' in src
 assert 'if (!liveActivity && !banner && !shortLook) return NO;' in src
 assert 'NPGIsTargetPlatter(platter)' in src
-assert 'if (liveActivity || banner) return view.superview == platter;' in src
+assert 'if ((liveActivity || banner) && view.superview != platter) return NO;' in src
 assert 'PLPlatterView' in src and 'MTMaterialLayer' in src and 'platters' in src
 assert 'UIAlertController' not in src and 'NCBadgedIconView' not in src
 assert filter_data['Filter']['Bundles'] == ['com.apple.springboard']
-assert 'Version: 0.2.3' in control.splitlines() and 'Architecture: iphoneos-arm' in control
+assert 'Version: 0.2.5' in control.splitlines() and 'Architecture: iphoneos-arm' in control
 
 # Button integration is separate from the existing card-material route.
 actions = (root / 'NPGActionGlass.m').read_text()
@@ -159,7 +158,7 @@ assert 'glass.userInteractionEnabled = NO' in actions and 'glass.accessibilityEl
 assert 'layer.mask == state.transparentMask' in actions and 'layer.mask = state.originalMask' in actions
 assert 'if (*original) return;' in actions and 'method_getNumberOfArguments(method) != 2' in actions
 workflow = (root / '.github/workflows/build.yml').read_text()
-assert 'notification-platter-glass-0.2.3-' in workflow
+assert 'notification-platter-glass-0.2.5-' in workflow
 assert "options:\n          - both\n          - arm64e\n          - arm64" in workflow
 assert "inputs.architecture == 'arm64e'" in workflow and "'arm64e'" in workflow
 assert 'runs-on: macos-15-intel' in workflow
@@ -171,12 +170,11 @@ assert 'NPGStackCoversRear(visibleRects[front], visibleRects[rear])' in src
 assert 'NPGStackCellDrawsAbove(frontCell, visibleCells[rear], list)' in src
 assert 'objc_getAssociatedObject(material, NPGOverlayKey) != overlay' in src
 assert 'NPGStackListForCell(cell) != list' in src
-assert 'NPGIsShortLookNotificationPlatter(platter) &&' in src
-assert '!NPGIsPotentialLiveActivityPlatter(platter)' in src
+assert 'NPGIsPotentialLiveActivityPlatter' in src
 assert 'NPGUntrackStackOverlay(overlay);' in src
 assert 'overlay.notificationStackDepth = 0;' in src
 assert 'kMaxVisibleStackCards = 32' in src
-assert 'if (!stackListLayoutInstalled)' in src
+assert 'NPGStackListClass = listClass;' in src
 assert 'BOOL darkRearCard = self.notificationStackDepth > 0 &&' in npg
 assert 'float glowOpacity = darkRearCard ? (firstRearCard ? 0.56f : 0.40f) : 1.0f;' in npg
 assert '[_edgeGlowLayer setCompositingFilter:darkRearCard ? nil : @"plusL"];' in npg
@@ -209,21 +207,21 @@ layout_entry = plistlib.loads((root / 'layout/Library/PreferenceLoader/Preferenc
 assert layout_entry == entry
 info = plistlib.loads((root / 'Prefs/Info.plist').read_bytes())
 assert info['CFBundleExecutable'] == 'NotificationPlatterGlassPrefs'
-assert info['CFBundleShortVersionString'] == info['CFBundleVersion'] == '0.2.3'
+assert info['CFBundleShortVersionString'] == info['CFBundleVersion'] == '0.2.5'
 assert 'ARCHS ?= arm64e' in makefile and 'roothide' in (root / '.github/workflows/build.yml').read_text()
 assert 'Author: Ning' in control and 'Maintainer: Ning' in control
 # The new hosts reuse the unchanged renderer without broadening nested materials.
 for token in ('CSQuickActionsButton', 'CSQuickActionsView', 'camera-orb-button',
               'flashlight-orb-button', 'NPGActionQuickBackground', 'NPGActionQuickAction'):
     assert token in actions, token
-kind_selector = actions[actions.index('static NPGActionKind NPGActionKindForControl('):
-                        actions.index('static UIView *NPGActionBackground(')]
+kind_selector = actions[actions.index('static NPGActionKind NPGActionKindForControl(UIView *control) {'):
+                        actions.index('static UIView *NPGActionBackground(UIView *control, NPGActionKind kind) {')]
 assert '.selected' not in kind_selector and '.highlighted' not in kind_selector
 assert 'return namedButton && NPGActionAncestor(control, "CSQuickActionsView")' in kind_selector
 # Existing callbacks still run the original setter before refreshing the glass.
 for name, original in (('NPGQuickSetSelected', 'NPGQuickOriginalSelected'),
                        ('NPGQuickSetHighlighted', 'NPGQuickOriginalHighlighted')):
-    start = actions.index('static void ' + name + '(')
+    start = actions.index('static void ' + name + '(id self, SEL cmd, BOOL value) {')
     callback = actions[start:actions.index('\n}', start)]
     assert callback.index('))' + original + ')') < callback.index('NPGUpdateActionGlass(self);')
 assert 'NPGQuickInstallStateMethod(cls, @selector(setSelected:)' in actions
@@ -237,14 +235,14 @@ assert 'if (NPGActionContainsForegroundGraphic(candidate)) return nil' in action
 assert 'else if (NPGActionIsClass(child, "UIView")) candidates = child.subviews' in actions
 assert 'NCNotificationSummaryPlatterContainingView' in src
 assert 'NCNotificationSummaryPlatterView' in src
-assert 'return platter.window && NPGIsSummaryPlatter(platter) && view.superview == platter;' in src
+assert 'return platter.window && view.superview == platter && NPGIsSummaryPlatter(platter);' in src
 assert 'NPGMaterialPlatterHost(material)' in src
 assert 'static IMP NPGOrigSummaryLayout;' in src
 assert 'static IMP NPGOrigSummaryDidMove;' in src
-assert 'static dispatch_once_t summaryOnce;' in src
-assert 'if (*original) return YES;' in src
+assert 'NPGInstallAvailableHooks(12);' in src
+assert 'if (*original) return *original != replacement;' in src
 assert 'if (summary.window && NPGIsSummaryPlatter(summary)) [summary setNeedsLayout]' in src
-assert '!NPGIsSummaryPlatter(platter)' in src
+assert 'if (isSummary || !hasShortLook || hasHosting) cell = nil;' in src
 assert (root / 'tests/hierarchy_scope.py').is_file()
 assert (root / 'tests/hierarchy_standins.m').is_file()
 assert (root / 'tests/performance_equivalence.py').is_file()

@@ -27,9 +27,30 @@ typedef NS_ENUM(NSUInteger, NPGActionKind) {
 @end
 
 static const void *NPGActionGlassKey = &NPGActionGlassKey;
+static const void *NPGActionMaterialOwnerKey = &NPGActionMaterialOwnerKey;
+
+static BOOL NPGActionIsClass(UIView *view, const char *name);
+static UIView *NPGActionAncestor(UIView *view, const char *name);
+static UIView *NPGActionReadView(UIView *view, const char *name);
+static UIView *NPGActionReadIvarView(UIView *view, const char *name);
+static UIView *NPGActionDirectMaterialView(UIView *control);
+static BOOL NPGActionContainsForegroundGraphic(UIView *view);
+static UIView *NPGActionQuickBackground(UIView *control);
+static CGFloat NPGActionReadRadius(UIView *view, const char *name);
+static NPGActionKind NPGActionKindForControl(UIView *control);
+static UIView *NPGActionBackground(UIView *control, NPGActionKind kind);
+static void NPGActionDetach(NPGActionGlassState *state);
+static BOOL NPGUpdateActionGlassFast(UIView *control, NPGActionGlassState *state);
+static void NPGUpdateActionGlass(UIView *control);
+static void NPGActionAfterMove(UIView *control);
+static void NPGActionInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original);
+static void NPGQuickSetSelected(id self, SEL cmd, BOOL value);
+static void NPGQuickSetHighlighted(id self, SEL cmd, BOOL value);
+static void NPGQuickInstallStateMethod(Class cls, SEL selector, IMP replacement, IMP *original);
+static void NPGActionInstallAvailable(unsigned retries);
 
 static BOOL NPGActionIsClass(UIView *view, const char *name) {
-    return view != nil && strcmp(class_getName(object_getClass(view)), name) == 0;
+    return view != nil && strcmp(class_getName([view class]), name) == 0;
 }
 
 static UIView *NPGActionAncestor(UIView *view, const char *name) {
@@ -176,8 +197,12 @@ static void NPGActionDetach(NPGActionGlassState *state) {
     state.fastPathValid = NO;
     state.kind = NPGActionNone;
     state.cachedCornerRadius = 0;
-    CALayer *layer = state.material.layer;
+    UIView *material = state.material;
+    CALayer *layer = material.layer;
+    // Never overwrite another module's replacement mask.
     if (state.transparentMask && layer.mask == state.transparentMask) layer.mask = state.originalMask;
+    if (objc_getAssociatedObject(material, NPGActionMaterialOwnerKey) == state)
+        objc_setAssociatedObject(material, NPGActionMaterialOwnerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [state.glass removeFromSuperview];
     state.glass = nil;
     state.material = nil;
@@ -186,16 +211,44 @@ static void NPGActionDetach(NPGActionGlassState *state) {
 }
 
 static BOOL NPGUpdateActionGlassFast(UIView *control, NPGActionGlassState *state) {
-    if (!state || state.updating || state.kind != NPGActionSwipe || !state.material || !state.glass ||
-        state.material.superview != control || state.glass.superview != control ||
-        !control.window || !NPGActionIsClass(control, "PLPlatterActionButton")) return NO;
-    if (!state.fastPathValid) return NO;
+    if (!state || state.updating || state.kind == NPGActionNone || !state.material || !state.glass ||
+        !control.window || !state.fastPathValid) return NO;
     UIView *material = state.material;
     NPGGlassPlatterView *glass = state.glass;
+    UIView *parent = material.superview;
+    if (!parent || glass.superview != parent) return NO;
+    switch (state.kind) {
+        case NPGActionSwipe:
+            if (parent != control || !NPGActionIsClass(control, "PLPlatterActionButton")) return NO;
+            break;
+        case NPGActionQuickAction:
+            if ((parent != control && parent.superview != control) || !NPGActionIsClass(control, "CSQuickActionsButton")) return NO;
+            break;
+        case NPGActionClearAll:
+            if (parent != control || !NPGActionIsClass(control, "NCClickInteractionPresentedControl")) return NO;
+            break;
+        case NPGActionToggle:
+            if (parent != control || !NPGActionIsClass(control, "NCToggleControl")) return NO;
+            break;
+        default:
+            return NO;
+    }
+    NSArray<UIView *> *siblings = parent.subviews;
+    NSUInteger nativeIndex = [siblings indexOfObjectIdenticalTo:material];
+    NSUInteger glassIndex = [siblings indexOfObjectIdenticalTo:glass];
+    if (nativeIndex == NSNotFound || glassIndex == NSNotFound || glassIndex + 1 != nativeIndex) return NO;
     CGRect bounds = material.bounds;
     CGFloat w = CGRectGetWidth(bounds), h = CGRectGetHeight(bounds);
     if (!isfinite(w) || !isfinite(h) || w <= 2 || h <= 2) return NO;
-    CGFloat radius = state.cachedCornerRadius;
+    CGFloat shortSide = MIN(w, h);
+    CGFloat radius;
+    if (state.kind == NPGActionQuickAction) {
+        radius = shortSide * 0.5;
+    } else {
+        CGFloat liveRadius = material.layer.cornerRadius;
+        CGFloat baseRadius = (liveRadius > 0 && isfinite(liveRadius)) ? liveRadius : state.cachedCornerRadius;
+        radius = MIN(baseRadius, shortSide * 0.5);
+    }
     if (!(radius > 0 && isfinite(radius))) return NO;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -234,8 +287,13 @@ static void NPGUpdateActionGlass(UIView *control) {
     [CATransaction setDisableActions:YES];
     if (state.material != material || material == nil) NPGActionDetach(state);
     if (material != nil) {
+        NPGActionGlassState *previousOwner = objc_getAssociatedObject(material, NPGActionMaterialOwnerKey);
+        if (previousOwner && previousOwner != state) NPGActionDetach(previousOwner);
         state.material = material;
         state.kind = kind;
+        // A live material keeps restoration state alive even if its old control
+        // has gone away. The reverse link is weak, so there is no retain cycle.
+        objc_setAssociatedObject(material, NPGActionMaterialOwnerKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!state.glass) {
             state.glass = [[NPGGlassPlatterView alloc] initWithFrame:CGRectZero];
             state.glass.userInteractionEnabled = NO;
@@ -268,8 +326,8 @@ static void NPGUpdateActionGlass(UIView *control) {
             state.originalMask = material.layer.mask;
             material.layer.mask = state.transparentMask;
         }
-        if (kind == NPGActionSwipe && glass.superview == control &&
-            state.material.superview == control &&
+        if (glass.superview == parent &&
+            state.material.superview == parent &&
             material.layer.mask == state.transparentMask) state.fastPathValid = YES;
     }
     [CATransaction commit];
@@ -287,12 +345,14 @@ static void NPGActionAfterMove(UIView *control) {
 
 #define NPG_DEFINE_ACTION_HOOKS(prefix) \
     static IMP prefix##OriginalLayout, prefix##OriginalMove; \
+    static void prefix##Layout(id self, SEL cmd); \
+    static void prefix##Move(id self, SEL cmd); \
     static void prefix##Layout(id self, SEL cmd) { \
-        ((void (*)(id, SEL))prefix##OriginalLayout)(self, cmd); \
+        if (prefix##OriginalLayout) ((void (*)(id, SEL))prefix##OriginalLayout)(self, cmd); \
         NPGUpdateActionGlass(self); \
     } \
     static void prefix##Move(id self, SEL cmd) { \
-        ((void (*)(id, SEL))prefix##OriginalMove)(self, cmd); \
+        if (prefix##OriginalMove) ((void (*)(id, SEL))prefix##OriginalMove)(self, cmd); \
         NPGActionAfterMove(self); \
     }
 NPG_DEFINE_ACTION_HOOKS(NPGSwipe)
@@ -345,6 +405,7 @@ static void NPGQuickInstallStateMethod(Class cls, SEL selector, IMP replacement,
 }
 
 static void NPGActionInstallAvailable(unsigned retries) {
+    if (!NSThread.isMainThread) return;
     const struct {
         const char *name;
         IMP layout, move;

@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
 #import <math.h>
+#import <string.h>
 #import "NPGGlassPlatterView.h"
 #import "NPGActionGlass.h"
 #import "NPGStackGeometry.h"
@@ -47,26 +48,62 @@ static IMP NPGOrigStackListLayout;
 static Class NPGStackListClass;
 static const void *NPGStackListStateKey = &NPGStackListStateKey;
 static const void *NPGStackRegistrationKey = &NPGStackRegistrationKey;
+static const void *NPGOriginalHiddenKey = &NPGOriginalHiddenKey;
 
-static BOOL NPGHasClassInAncestors(UIView *view, NSString *name) {
-    for (UIView *node = view.superview; node != nil; node = node.superview) {
-        if ([NSStringFromClass(node.class) isEqualToString:name]) return YES;
-    }
-    return NO;
-}
+static UIView *NPGAncestorWithClass(UIView *view, NSString *name);
+static BOOL NPGHasClassInAncestors(UIView *view, NSString *name);
+static void NPGFindLiveActivityContent(UIView *root, BOOL *hasCustomContent, BOOL *hasActivityContent);
+static BOOL NPGContainsLiveActivityContent(UIView *platter);
+static BOOL NPGIsPotentialLiveActivityPlatter(UIView *platter);
+static BOOL NPGIsSummaryPlatter(UIView *platter);
+static UIView *NPGMaterialPlatterHost(UIView *material);
+static BOOL NPGIsTargetPlatter(UIView *platter);
+static BOOL NPGIsTargetMaterial(UIView *view);
+static UIView *NPGStackListForCell(UIView *cell);
+static BOOL NPGStackViewVisible(UIView *view, UIView *list);
+static BOOL NPGStackCellDrawsAbove(UIView *front, UIView *rear, UIView *list);
+static void NPGRefreshStackList(UIView *list, NPGStackListState *state);
+static void NPGScheduleStackRefresh(UIView *list);
+static void NPGUntrackStackOverlay(NPGGlassPlatterView *overlay);
+static void NPGTrackStackOverlay(UIView *material, UIView *platter, NPGGlassPlatterView *overlay);
+static void NPGRestoreMaterial(UIView *material);
+static void NPGUpdateMaterial(UIView *material);
+static void NPGCollectMaterials(UIView *root, NSHashTable<UIView *> *materials);
+static void NPGVisitMaterials(UIView *root, BOOL forceScan);
+static void NPGSchedulePlatterScans(UIView *platter);
+static void NPGRestorePlatterCache(UIView *platter);
+static void NPGPlatterLayout(id self, SEL cmd);
+static void NPGPlatterDidMove(id self, SEL cmd);
+static void NPGSummaryLayout(id self, SEL cmd);
+static void NPGSummaryDidMove(id self, SEL cmd);
+static void NPGScanHostingTree(UIView *root);
+static void NPGHostingLayout(id self, SEL cmd);
+static void NPGMaterialLayout(id self, SEL cmd);
+static void NPGStackListLayout(id self, SEL cmd);
+static BOOL NPGInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original);
+static void NPGInstallAvailableHooks(unsigned retries);
 
 static UIView *NPGAncestorWithClass(UIView *view, NSString *name) {
+    const char *target = name.UTF8String;
+    if (!target) return nil;
     for (UIView *node = view.superview; node != nil; node = node.superview) {
-        if ([NSStringFromClass(node.class) isEqualToString:name]) return node;
+        const char *cls = class_getName([node class]);
+        if (cls && strcmp(cls, target) == 0) return node;
     }
     return nil;
 }
 
+static BOOL NPGHasClassInAncestors(UIView *view, NSString *name) {
+    return NPGAncestorWithClass(view, name) != nil;
+}
+
 static void NPGFindLiveActivityContent(UIView *root, BOOL *hasCustomContent, BOOL *hasActivityContent) {
     if (root == nil || (*hasCustomContent && *hasActivityContent)) return;
-    NSString *className = NSStringFromClass(root.class);
-    if ([className isEqualToString:@"PLPlatterCustomContentView"]) *hasCustomContent = YES;
-    if ([className isEqualToString:@"CSActivityItemContentView"]) *hasActivityContent = YES;
+    const char *cls = class_getName([root class]);
+    if (cls) {
+        if (strcmp(cls, "PLPlatterCustomContentView") == 0) *hasCustomContent = YES;
+        else if (strcmp(cls, "CSActivityItemContentView") == 0) *hasActivityContent = YES;
+    }
     if (*hasCustomContent && *hasActivityContent) return;
     for (UIView *child in root.subviews) {
         NPGFindLiveActivityContent(child, hasCustomContent, hasActivityContent);
@@ -82,49 +119,41 @@ static BOOL NPGContainsLiveActivityContent(UIView *platter) {
 }
 
 // Live Activities and media-player notifications use a supplementary-hosting
-// path rather than NCNotificationShortLookView. Keep the exception tied to the
-// same cell, hosting view, and both activity-content classes.
-static BOOL NPGIsLiveActivityPlatter(UIView *platter) {
-    if (!NPGHasClassInAncestors(platter, @"NCNotificationListCell") ||
-        !NPGHasClassInAncestors(platter, @"NCNotificationListSupplementaryHostingView")) return NO;
-    return NPGContainsLiveActivityContent(platter);
-}
-
+// path rather than NCNotificationShortLookView.
 static BOOL NPGIsPotentialLiveActivityPlatter(UIView *platter) {
-    return NPGHasClassInAncestors(platter, @"NCNotificationListCell") &&
-           NPGHasClassInAncestors(platter, @"NCNotificationListSupplementaryHostingView");
-}
-
-static BOOL NPGIsShortLookNotificationPlatter(UIView *platter) {
-    return NPGHasClassInAncestors(platter, @"NCNotificationListCell") &&
-           NPGHasClassInAncestors(platter, @"NCNotificationShortLookView");
-}
-
-// Banner hierarchy observed on iOS 17.2.1:
-// SBNotificationPresentableViewController -> NCDimmableView /
-// NCNotificationShortLookViewController -> NCNotificationShortLookView -> PLPlatterView.
-// The owning-controller labels shown by hierarchy inspectors are not UIView
-// runtime classes, so match the actual view classes and exclude list/hosting paths.
-static BOOL NPGIsBannerPlatter(UIView *platter) {
-    return !NPGHasClassInAncestors(platter, @"NCNotificationListCell") &&
-           !NPGHasClassInAncestors(platter, @"NCNotificationListSupplementaryHostingView") &&
-           NPGHasClassInAncestors(platter, @"NCDimmableView") &&
-           NPGHasClassInAncestors(platter, @"NCNotificationShortLookView");
+    BOOL hasCell = NO, hasHosting = NO;
+    for (UIView *node = platter.superview; node != nil; node = node.superview) {
+        const char *cls = class_getName([node class]);
+        if (!cls) continue;
+        if (strcmp(cls, "NCNotificationListCell") == 0) hasCell = YES;
+        else if (strcmp(cls, "NCNotificationListSupplementaryHostingView") == 0) hasHosting = YES;
+        if (hasCell && hasHosting) return YES;
+    }
+    return NO;
 }
 
 // Focus summaries use a separate 63pt platter inside a taller notification
 // container. Match its own host, never the enclosing 104pt notification card.
 static BOOL NPGIsSummaryPlatter(UIView *platter) {
-    return [NSStringFromClass(platter.class) isEqualToString:@"NCNotificationSummaryPlatterView"] &&
-           NPGHasClassInAncestors(platter, @"NCNotificationSummaryPlatterContainingView") &&
-           NPGHasClassInAncestors(platter, @"NCNotificationListView");
+    const char *selfCls = platter ? class_getName([platter class]) : NULL;
+    if (!selfCls || strcmp(selfCls, "NCNotificationSummaryPlatterView") != 0) return NO;
+    BOOL hasContaining = NO, hasList = NO;
+    for (UIView *node = platter.superview; node != nil; node = node.superview) {
+        const char *cls = class_getName([node class]);
+        if (!cls) continue;
+        if (strcmp(cls, "NCNotificationSummaryPlatterContainingView") == 0) hasContaining = YES;
+        else if (strcmp(cls, "NCNotificationListView") == 0) hasList = YES;
+        if (hasContaining && hasList) return YES;
+    }
+    return NO;
 }
 
 static UIView *NPGMaterialPlatterHost(UIView *material) {
     for (UIView *node = material.superview; node; node = node.superview) {
-        NSString *name = NSStringFromClass(node.class);
-        if ([name isEqualToString:@"NCNotificationSummaryPlatterView"]) return node;
-        if ([name isEqualToString:@"PLPlatterView"]) return node;
+        const char *cls = class_getName([node class]);
+        if (!cls) continue;
+        if (strcmp(cls, "NCNotificationSummaryPlatterView") == 0 ||
+            strcmp(cls, "PLPlatterView") == 0) return node;
     }
     return nil;
 }
@@ -132,30 +161,52 @@ static UIView *NPGMaterialPlatterHost(UIView *material) {
 static BOOL NPGIsTargetPlatter(UIView *platter) {
     // Do not classify a summary as an ordinary ShortLook/Live Activity: their
     // surrounding ancestors can also be present, but stack dimming is separate.
-    if ([NSStringFromClass(platter.class) isEqualToString:@"NCNotificationSummaryPlatterView"])
+    const char *selfCls = platter ? class_getName([platter class]) : NULL;
+    if (selfCls && strcmp(selfCls, "NCNotificationSummaryPlatterView") == 0)
         return NPGIsSummaryPlatter(platter);
-    return NPGIsShortLookNotificationPlatter(platter) ||
-           NPGIsLiveActivityPlatter(platter) ||
-           NPGIsBannerPlatter(platter);
+    BOOL hasCell = NO, hasShortLook = NO, hasHosting = NO, hasDimmable = NO;
+    for (UIView *node = platter.superview; node != nil; node = node.superview) {
+        const char *cls = class_getName([node class]);
+        if (!cls) continue;
+        if (strcmp(cls, "NCNotificationListCell") == 0) hasCell = YES;
+        else if (strcmp(cls, "NCNotificationShortLookView") == 0) hasShortLook = YES;
+        else if (strcmp(cls, "NCNotificationListSupplementaryHostingView") == 0) hasHosting = YES;
+        else if (strcmp(cls, "NCDimmableView") == 0) hasDimmable = YES;
+    }
+    if (hasCell && hasShortLook) return YES;
+    if (hasCell && hasHosting && NPGContainsLiveActivityContent(platter)) return YES;
+    return !hasCell && !hasHosting && hasDimmable && hasShortLook;
 }
 
 static BOOL NPGIsTargetMaterial(UIView *view) {
-    if (![NSStringFromClass(view.class) isEqualToString:@"MTMaterialView"]) return NO;
+    const char *viewCls = view ? class_getName([view class]) : NULL;
+    if (!viewCls || strcmp(viewCls, "MTMaterialView") != 0) return NO;
     UIView *platter = NPGMaterialPlatterHost(view);
     if (!platter) return NO;
-    if ([NSStringFromClass(platter.class) isEqualToString:@"NCNotificationSummaryPlatterView"])
-        return platter.window && NPGIsSummaryPlatter(platter) && view.superview == platter;
-    BOOL liveActivity = NPGIsLiveActivityPlatter(platter);
-    BOOL banner = NPGIsBannerPlatter(platter);
-    BOOL shortLook = NPGIsShortLookNotificationPlatter(platter);
+    const char *platterCls = class_getName([platter class]);
+    if (platterCls && strcmp(platterCls, "NCNotificationSummaryPlatterView") == 0)
+        return platter.window && view.superview == platter && NPGIsSummaryPlatter(platter);
+    BOOL hasCell = NO, hasShortLook = NO, hasHosting = NO, hasDimmable = NO;
+    for (UIView *node = platter.superview; node != nil; node = node.superview) {
+        const char *cls = class_getName([node class]);
+        if (!cls) continue;
+        if (strcmp(cls, "NCNotificationListCell") == 0) hasCell = YES;
+        else if (strcmp(cls, "NCNotificationShortLookView") == 0) hasShortLook = YES;
+        else if (strcmp(cls, "NCNotificationListSupplementaryHostingView") == 0) hasHosting = YES;
+        else if (strcmp(cls, "NCDimmableView") == 0) hasDimmable = YES;
+    }
+    BOOL shortLook = hasCell && hasShortLook;
+    BOOL banner = !hasCell && !hasHosting && hasDimmable && hasShortLook;
+    BOOL liveActivity = hasCell && hasHosting && view.superview == platter && NPGContainsLiveActivityContent(platter);
     if (!liveActivity && !banner && !shortLook) return NO;
+    if ((liveActivity || banner) && view.superview != platter) return NO;
     NSString *description = nil;
     @try { description = [view.layer description]; }
     @catch (__unused NSException *exception) { return NO; }
     if (![description containsString:@"MTMaterialLayer"]) return NO;
     // In the supplied Live Activity and banner trees, the full-card material
     // is a direct PLPlatterView child; leave nested content materials alone.
-    if (liveActivity || banner) return view.superview == platter;
+    if (liveActivity || banner) return YES;
     return [description containsString:@"NCNotification"] &&
            [description containsString:@"platters"];
 }
@@ -287,10 +338,22 @@ static void NPGUntrackStackOverlay(NPGGlassPlatterView *overlay) {
 
 static void NPGTrackStackOverlay(UIView *material, UIView *platter, NPGGlassPlatterView *overlay) {
     UIView *cell = nil;
-    if (NPGStackListClass && !NPGIsSummaryPlatter(platter) &&
-        NPGIsShortLookNotificationPlatter(platter) &&
-        !NPGIsPotentialLiveActivityPlatter(platter))
-        cell = NPGAncestorWithClass(platter, @"NCNotificationListCell");
+    if (NPGStackListClass && platter) {
+        const char *selfCls = class_getName([platter class]);
+        BOOL isSummaryClass = selfCls && strcmp(selfCls, "NCNotificationSummaryPlatterView") == 0;
+        BOOL hasShortLook = NO, hasHosting = NO, hasSummaryContaining = NO, hasList = NO;
+        for (UIView *node = platter.superview; node != nil; node = node.superview) {
+            const char *cls = class_getName([node class]);
+            if (!cls) continue;
+            if (strcmp(cls, "NCNotificationListCell") == 0) { if (!cell) cell = node; }
+            else if (strcmp(cls, "NCNotificationShortLookView") == 0) hasShortLook = YES;
+            else if (strcmp(cls, "NCNotificationListSupplementaryHostingView") == 0) hasHosting = YES;
+            else if (isSummaryClass && strcmp(cls, "NCNotificationSummaryPlatterContainingView") == 0) hasSummaryContaining = YES;
+            else if (isSummaryClass && strcmp(cls, "NCNotificationListView") == 0) hasList = YES;
+        }
+        BOOL isSummary = isSummaryClass && hasSummaryContaining && hasList;
+        if (isSummary || !hasShortLook || hasHosting) cell = nil;
+    }
     UIView *list = NPGStackListForCell(cell);
     NPGStackRegistration *entry = objc_getAssociatedObject(overlay, NPGStackRegistrationKey);
     if (list && entry.list == list && entry.cell == cell && entry.material == material) {
@@ -316,12 +379,17 @@ static void NPGTrackStackOverlay(UIView *material, UIView *platter, NPGGlassPlat
 
 static void NPGRestoreMaterial(UIView *material) {
     NPGGlassPlatterView *overlay = objc_getAssociatedObject(material, NPGOverlayKey);
-    if (overlay == nil) return;
-    NPGUntrackStackOverlay(overlay);
-    [overlay removeFromSuperview];
+    NSNumber *originalHidden = objc_getAssociatedObject(material, NPGOriginalHiddenKey);
+    if (overlay) {
+        NPGUntrackStackOverlay(overlay);
+        [overlay removeFromSuperview];
+    }
+    // An ownership marker, not a guessed default, permits native-state restore.
+    if (originalHidden && material.hidden) material.hidden = originalHidden.boolValue;
     objc_setAssociatedObject(material, NPGOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(material, NPGOriginalHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(material, NPGInstallingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(material, NPGMaterialValidatedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    material.hidden = NO;
 }
 
 static void NPGUpdateMaterial(UIView *material) {
@@ -333,15 +401,30 @@ static void NPGUpdateMaterial(UIView *material) {
     if (overlay && overlay.superview == parent && material.hidden &&
         [objc_getAssociatedObject(material, NPGMaterialValidatedKey) boolValue]) {
         UIView *host = NPGMaterialPlatterHost(material);
-        BOOL confirmedShortLook = host &&
-            [NSStringFromClass(host.class) isEqualToString:@"PLPlatterView"] &&
-            NPGHasClassInAncestors(host, @"NCNotificationShortLookView") &&
-            NPGHasClassInAncestors(host, @"NCNotificationListCell");
-        if (confirmedShortLook) {
-            NSUInteger materialIndex = [parent.subviews indexOfObjectIdenticalTo:material];
-            NSUInteger overlayIndex = [parent.subviews indexOfObjectIdenticalTo:overlay];
+        const char *hostCls = host ? class_getName([host class]) : NULL;
+        BOOL confirmedFastHost = NO;
+        if (hostCls && strcmp(hostCls, "NCNotificationSummaryPlatterView") == 0) {
+            confirmedFastHost = host.window != nil && material.superview == host && NPGIsSummaryPlatter(host);
+        } else if (hostCls && strcmp(hostCls, "PLPlatterView") == 0) {
+            BOOL hasCell = NO, hasShortLook = NO, hasHosting = NO, hasDimmable = NO;
+            for (UIView *node = host.superview; node != nil; node = node.superview) {
+                const char *cls = class_getName([node class]);
+                if (!cls) continue;
+                if (strcmp(cls, "NCNotificationListCell") == 0) hasCell = YES;
+                else if (strcmp(cls, "NCNotificationShortLookView") == 0) hasShortLook = YES;
+                else if (strcmp(cls, "NCNotificationListSupplementaryHostingView") == 0) hasHosting = YES;
+                else if (strcmp(cls, "NCDimmableView") == 0) hasDimmable = YES;
+            }
+            if (hasCell && hasShortLook) confirmedFastHost = YES;
+            else if (!hasCell && !hasHosting && hasDimmable && hasShortLook && material.superview == host) confirmedFastHost = YES;
+            else if (hasCell && hasHosting && material.superview == host && NPGContainsLiveActivityContent(host)) confirmedFastHost = YES;
+        }
+        if (confirmedFastHost) {
+            NSArray<UIView *> *siblings = parent.subviews;
+            NSUInteger materialIndex = [siblings indexOfObjectIdenticalTo:material];
+            NSUInteger overlayIndex = [siblings indexOfObjectIdenticalTo:overlay];
             if (materialIndex != NSNotFound && overlayIndex != NSNotFound && overlayIndex == materialIndex + 1) {
-                CGRect frame = [host convertRect:host.bounds toView:parent];
+                CGRect frame = (host == parent) ? host.bounds : [host convertRect:host.bounds toView:parent];
                 CGFloat radius = host.layer.cornerRadius;
                 if (radius <= 0) radius = material.layer.cornerRadius;
                 if (radius <= 0) radius = MIN(frame.size.width, frame.size.height) * 0.24;
@@ -386,6 +469,8 @@ static void NPGUpdateMaterial(UIView *material) {
         if (platterHost == nil) platterHost = parent;
     }
     if (overlay == nil) {
+        if (!objc_getAssociatedObject(material, NPGOriginalHiddenKey))
+            objc_setAssociatedObject(material, NPGOriginalHiddenKey, @(material.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         overlay = [[NPGGlassPlatterView alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(material, NPGOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if (overlay.superview != nil && overlay.superview != parent) {
@@ -408,7 +493,8 @@ static void NPGUpdateMaterial(UIView *material) {
 
 static void NPGCollectMaterials(UIView *root, NSHashTable<UIView *> *materials) {
     for (UIView *child in root.subviews) {
-        if ([NSStringFromClass(child.class) isEqualToString:@"MTMaterialView"]) {
+        const char *cls = class_getName([child class]);
+        if (cls && strcmp(cls, "MTMaterialView") == 0) {
             [materials addObject:child];
         } else if (![child isKindOfClass:UIVisualEffectView.class]) {
             NPGCollectMaterials(child, materials);
@@ -441,6 +527,7 @@ static void NPGVisitMaterials(UIView *root, BOOL forceScan) {
 }
 
 static void NPGSchedulePlatterScans(UIView *platter) {
+    if (!NSThread.isMainThread) return;
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval lastScheduled = [objc_getAssociatedObject(platter, NPGPlatterScanScheduleTimeKey) doubleValue];
     if (now - lastScheduled < NPGPlatterScanScheduleInterval ||
@@ -475,6 +562,7 @@ static void NPGRestorePlatterCache(UIView *platter) {
 
 static void NPGPlatterLayout(id self, SEL cmd) {
     if (NPGOrigPlatterLayout) ((void (*)(id, SEL))NPGOrigPlatterLayout)(self, cmd);
+    if (!NSThread.isMainThread) return;
     UIView *platter = (UIView *)self;
     if (NPGIsTargetPlatter(platter)) NPGVisitMaterials(platter, NO);
     else if (NPGIsPotentialLiveActivityPlatter(platter)) NPGSchedulePlatterScans(platter);
@@ -482,6 +570,7 @@ static void NPGPlatterLayout(id self, SEL cmd) {
 
 static void NPGPlatterDidMove(id self, SEL cmd) {
     if (NPGOrigPlatterDidMove) ((void (*)(id, SEL))NPGOrigPlatterDidMove)(self, cmd);
+    if (!NSThread.isMainThread) return;
     UIView *platter = (UIView *)self;
     if (NPGIsTargetPlatter(platter)) NPGVisitMaterials(platter, YES);
     else if (NPGHasClassInAncestors(platter, @"NCNotificationListCell")) {
@@ -492,6 +581,7 @@ static void NPGPlatterDidMove(id self, SEL cmd) {
 
 static void NPGSummaryLayout(id self, SEL cmd) {
     if (NPGOrigSummaryLayout) ((void (*)(id, SEL))NPGOrigSummaryLayout)(self, cmd);
+    if (!NSThread.isMainThread) return;
     UIView *summary = (UIView *)self;
     if (summary.window && NPGIsSummaryPlatter(summary)) NPGVisitMaterials(summary, NO);
     else NPGRestorePlatterCache(summary);
@@ -499,6 +589,7 @@ static void NPGSummaryLayout(id self, SEL cmd) {
 
 static void NPGSummaryDidMove(id self, SEL cmd) {
     if (NPGOrigSummaryDidMove) ((void (*)(id, SEL))NPGOrigSummaryDidMove)(self, cmd);
+    if (!NSThread.isMainThread) return;
     UIView *summary = (UIView *)self;
     // Do not insert into UIKit's didMoveToWindow traversal. First layout owns
     // installation; leaving the window restores only this summary's material.
@@ -507,7 +598,8 @@ static void NPGSummaryDidMove(id self, SEL cmd) {
 }
 
 static void NPGScanHostingTree(UIView *root) {
-    if ([NSStringFromClass(root.class) isEqualToString:@"PLPlatterView"]) {
+    const char *cls = root ? class_getName([root class]) : NULL;
+    if (cls && strcmp(cls, "PLPlatterView") == 0) {
         UIView *platter = root;
         if (NPGIsTargetPlatter(platter)) NPGVisitMaterials(platter, NO);
         else NPGRestorePlatterCache(platter);
@@ -518,6 +610,7 @@ static void NPGScanHostingTree(UIView *root) {
 
 static void NPGHostingLayout(id self, SEL cmd) {
     if (NPGOrigHostingLayout) ((void (*)(id, SEL))NPGOrigHostingLayout)(self, cmd);
+    if (!NSThread.isMainThread) return;
     UIView *hosting = (UIView *)self;
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval last = [objc_getAssociatedObject(hosting, NPGHostingScanTimeKey) doubleValue];
@@ -528,6 +621,7 @@ static void NPGHostingLayout(id self, SEL cmd) {
 
 static void NPGMaterialLayout(id self, SEL cmd) {
     if (NPGOrigMaterialLayout) ((void (*)(id, SEL))NPGOrigMaterialLayout)(self, cmd);
+    if (!NSThread.isMainThread) return;
     UIView *material = (UIView *)self;
     UIView *platter = NPGMaterialPlatterHost(material);
     if (!platter) return;
@@ -543,70 +637,64 @@ static void NPGStackListLayout(id self, SEL cmd) {
 }
 
 static BOOL NPGInstallMethod(Class cls, SEL selector, IMP replacement, IMP *original) {
-    if (*original) return YES; // Retrying a late class must never capture our own hook.
+    if (!cls) return NO;
+    if (*original) return *original != replacement;
     Method method = class_getInstanceMethod(cls, selector);
-    if (method == NULL) return NO;
+    if (!method || method_getNumberOfArguments(method) != 2) return NO;
+    char result[8] = {0}, receiver[8] = {0}, action[8] = {0};
+    method_getReturnType(method, result, sizeof(result));
+    method_getArgumentType(method, 0, receiver, sizeof(receiver));
+    method_getArgumentType(method, 1, action, sizeof(action));
+    if (strcmp(result, "v") || strcmp(receiver, "@") || strcmp(action, ":")) return NO;
     const char *types = method_getTypeEncoding(method);
-    IMP inherited = method_getImplementation(method);
-    if (class_addMethod(cls, selector, replacement, types)) {
-        *original = inherited;
-        return YES;
-    }
-    Method own = class_getInstanceMethod(cls, selector);
-    if (own == NULL) return NO;
-    *original = method_setImplementation(own, replacement);
-    return *original != replacement;
+    IMP prior = method_getImplementation(method);
+    if (!types || !prior || prior == replacement) return NO;
+    // Capture before publishing; inherited methods become a class-local entry.
+    // Never mutate the superclass method obtained by class_getInstanceMethod.
+    *original = prior;
+    if (!class_addMethod(cls, selector, replacement, types))
+        *original = method_setImplementation(class_getInstanceMethod(cls, selector), replacement);
+    return *original != NULL && *original != replacement;
 }
 
-static void NPGInstallSummaryHooks(unsigned retries) {
-    Class cls = objc_lookUpClass("NCNotificationSummaryPlatterView");
-    if (cls && [cls isSubclassOfClass:UIView.class]) {
-        NPGInstallMethod(cls, @selector(layoutSubviews), (IMP)NPGSummaryLayout, &NPGOrigSummaryLayout);
-        NPGInstallMethod(cls, @selector(didMoveToWindow), (IMP)NPGSummaryDidMove, &NPGOrigSummaryDidMove);
-        return;
-    }
-    if (retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        NPGInstallSummaryHooks(retries - 1);
+static void NPGInstallAvailableHooks(unsigned retries) {
+    if (!NSThread.isMainThread) return;
+    BOOL missing = NO;
+    Class listClass = objc_lookUpClass("NCNotificationListView");
+    if (listClass && [listClass isSubclassOfClass:UIView.class]) {
+        if (NPGInstallMethod(listClass, @selector(layoutSubviews), (IMP)NPGStackListLayout, &NPGOrigStackListLayout))
+            NPGStackListClass = listClass;
+    } else if (!listClass) missing = YES;
+    Class platterClass = objc_lookUpClass("PLPlatterView");
+    if (platterClass && [platterClass isSubclassOfClass:UIView.class]) {
+        NPGInstallMethod(platterClass, @selector(layoutSubviews), (IMP)NPGPlatterLayout, &NPGOrigPlatterLayout);
+        NPGInstallMethod(platterClass, @selector(didMoveToWindow), (IMP)NPGPlatterDidMove, &NPGOrigPlatterDidMove);
+    } else if (!platterClass) missing = YES;
+    Class hostingClass = objc_lookUpClass("NCNotificationListSupplementaryHostingView");
+    if (hostingClass && [hostingClass isSubclassOfClass:UIView.class])
+        NPGInstallMethod(hostingClass, @selector(layoutSubviews), (IMP)NPGHostingLayout, &NPGOrigHostingLayout);
+    else if (!hostingClass) missing = YES;
+    Class materialClass = objc_lookUpClass("MTMaterialView");
+    if (materialClass && [materialClass isSubclassOfClass:UIView.class])
+        NPGInstallMethod(materialClass, @selector(layoutSubviews), (IMP)NPGMaterialLayout, &NPGOrigMaterialLayout);
+    else if (!materialClass) missing = YES;
+    Class summaryClass = objc_lookUpClass("NCNotificationSummaryPlatterView");
+    if (summaryClass && [summaryClass isSubclassOfClass:UIView.class]) {
+        NPGInstallMethod(summaryClass, @selector(layoutSubviews), (IMP)NPGSummaryLayout, &NPGOrigSummaryLayout);
+        NPGInstallMethod(summaryClass, @selector(didMoveToWindow), (IMP)NPGSummaryDidMove, &NPGOrigSummaryDidMove);
+    } else if (!summaryClass) missing = YES;
+    if (missing && retries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        NPGInstallAvailableHooks(retries - 1);
     });
 }
 
 __attribute__((constructor)) static void NPGInit(void) {
     @autoreleasepool {
-        static BOOL actionsInstalled = NO;
-        if (!actionsInstalled) {
-            actionsInstalled = YES;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
             NPGInstallActionGlassHooks();
-        }
-        static BOOL platterLayoutInstalled = NO;
-        static BOOL platterDidMoveInstalled = NO;
-        static BOOL hostingLayoutInstalled = NO;
-        static BOOL materialLayoutInstalled = NO;
-        static BOOL stackListLayoutInstalled = NO;
-        if (!stackListLayoutInstalled) {
-            Class listClass = objc_getClass("NCNotificationListView");
-            if (listClass && NPGInstallMethod(listClass, @selector(layoutSubviews),
-                    (IMP)NPGStackListLayout, &NPGOrigStackListLayout)) {
-                NPGStackListClass = listClass;
-                stackListLayoutInstalled = YES;
-            }
-        }
-        Class platterClass = objc_getClass("PLPlatterView");
-        if (platterClass != Nil) {
-            if (!platterLayoutInstalled)
-                platterLayoutInstalled = NPGInstallMethod(platterClass, @selector(layoutSubviews), (IMP)NPGPlatterLayout, &NPGOrigPlatterLayout);
-            if (!platterDidMoveInstalled)
-                platterDidMoveInstalled = NPGInstallMethod(platterClass, @selector(didMoveToWindow), (IMP)NPGPlatterDidMove, &NPGOrigPlatterDidMove);
-        }
-        Class hostingClass = objc_getClass("NCNotificationListSupplementaryHostingView");
-        if (hostingClass != Nil && !hostingLayoutInstalled)
-            hostingLayoutInstalled = NPGInstallMethod(hostingClass, @selector(layoutSubviews), (IMP)NPGHostingLayout, &NPGOrigHostingLayout);
-        Class materialClass = objc_getClass("MTMaterialView");
-        if (materialClass != Nil && !materialLayoutInstalled)
-            materialLayoutInstalled = NPGInstallMethod(materialClass, @selector(layoutSubviews), (IMP)NPGMaterialLayout, &NPGOrigMaterialLayout);
-        static dispatch_once_t summaryOnce;
-        dispatch_once(&summaryOnce, ^{
-            if (NSThread.isMainThread) NPGInstallSummaryHooks(12);
-            else dispatch_async(dispatch_get_main_queue(), ^{ NPGInstallSummaryHooks(12); });
+            if (NSThread.isMainThread) NPGInstallAvailableHooks(12);
+            else dispatch_async(dispatch_get_main_queue(), ^{ NPGInstallAvailableHooks(12); });
         });
     }
 }
